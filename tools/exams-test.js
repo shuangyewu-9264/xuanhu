@@ -223,6 +223,54 @@ for (const [module, test, pattern] of [
   assert.match(reportText(finish(bed(module), test)), pattern, module);
 }
 
+{
+  let S = bed('co');
+  const expected = Number((S.coHb * 100).toFixed(1));
+  const startCost = S.cost;
+  assert.ok(E.snapshot(S).spo2 >= 95, '普通脉搏血氧可在 COHb 明显升高时显示正常');
+  E.orderTest(S, 'abg');
+  const ready = E.orderTest(S, 'coox');
+  assert.equal(ready, 600);
+  assert.equal(E.orderTest(S, 'coox'), ready);
+  assert.equal(S.cost, startCost + E.TESTS.abg.cost + E.TESTS.coox.cost);
+
+  E.ACTIONS.oxygen.apply(S);
+  advance(S, 8);
+  S = restore(S);
+  E.pollTests(S);
+  assert.equal(E.reports(S, 'abg').length, 1);
+  assert.equal(E.knownResults(S).cohb, undefined, '常规血气和待出共氧测定尚无可见 COHb');
+  assert.equal(E.reports(S, 'coox').length, 0);
+  advance(S, 2);
+  const first = finish(S, 'coox');
+  assert.deepEqual(first.values, { cohb: expected });
+  assert.deepEqual([first.sampledAt, first.reportedAt], [0, ready]);
+  assert.match(reportText(first), /标本与方法 静脉全血.*多波长共氧测定/);
+  assert.match(reportText(first), /采样时 FiO₂ 21%/);
+  assert.match(reportText(first), /吸氧或延迟采血可使 COHb 降低/);
+  assert.equal(first.rows.find(row => row.label.includes('COHb')).flag, '偏高');
+
+  const oxygen = Math.round(S.fio2 * 100);
+  const repeat = finish(S, 'coox');
+  assert.ok(oxygen > 21 && repeat.values.cohb < first.values.cohb);
+  assert.match(reportText(repeat), new RegExp(`采样时 FiO₂ ${oxygen}%`));
+  assert.equal(S.cost, startCost + E.TESTS.abg.cost + 2 * E.TESTS.coox.cost);
+  assert.equal(E.knownResults(S).cohb.reportId, repeat.id);
+  assert.deepEqual(E.reports(restore(S), 'coox'), [first, repeat]);
+
+  const legacy = JSON.parse(JSON.stringify(S));
+  const oldReport = legacy.diagnosticReports.find(report => report.id === first.id);
+  oldReport.rows = [{ label: '碳氧血红蛋白（COHb）', value: `${expected} %` }];
+  assert.deepEqual(E.getReport(restore(legacy), first.id), oldReport, '旧共氧报告保留原样本与所见');
+}
+
+for (const [value, flag] of [[0.019, undefined], [0.02, '需结合吸烟史'], [0.09, '需结合吸烟史'], [0.091, '偏高']]) {
+  const S = healthy();
+  S.coHb = value;
+  const report = finish(S, 'coox');
+  assert.equal(report.rows.find(row => row.label.includes('COHb')).flag, flag);
+}
+
 /* 心电图和床旁所见反映检查当时的状态，各自留档。 */
 for (const [field, initial, recovered, finding] of [
   ['k', 2.4, 4.1, /U 波/],
@@ -477,6 +525,25 @@ assert.ok(finish(before, 'troponin').values.troponin > initial);
   const vt = finish(S, 'ecg');
   assert.match(reportText(vt), /宽大且形态一致/);
   assert.doesNotMatch(reportText(vt), /无脉|心静止/);
+}
+
+{
+  const S = E.create({ id: 'nonpulsatile-circulation-test', init: { ...CASEGEN.BASE, rhythm: 'pea', vol: 5, svr: 22 } });
+  const circulation = () => E.examine(S, 'circulation');
+  const refill = report => report.rows.find(row => row.label === '末梢灌注');
+  const unsupported = { label: '末梢灌注', value: '明显受损', flag: '异常' };
+  assert.deepEqual(refill(circulation()), unsupported);
+
+  assert.ok(E.advancedDeviceAction(S, 'vaEcmo', true).ok);
+  const supported = circulation();
+  assert.deepEqual(refill(supported), { label: '末梢灌注', value: '当前支持下再充盈无明显延迟' });
+  assert.match(reportText(supported), /未触及有效脉搏/);
+  assert.match(reportText(supported), /无可用的脉搏血压/);
+  assert.equal(supported.values.sys, undefined);
+
+  assert.ok(E.advancedDeviceAction(S, 'vaEcmo', false).ok);
+  assert.deepEqual(refill(circulation()), unsupported);
+  assert.deepEqual(refill(E.getReport(restore(S), supported.id)), refill(supported), '旧查体保留当时的支持所见');
 }
 
 const negative = finish(healthy(), 'hcg');

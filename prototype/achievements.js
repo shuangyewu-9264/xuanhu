@@ -7,11 +7,12 @@
 (function (root) {
 'use strict';
 const KEY = 'life.ach';
+const finance = root.LIFE_FINANCE || (typeof require === 'function' && require('./finance'));
 
 /* ---------- 存储 ---------- */
 function fresh() {
   return {
-    unlocked: {},
+    unlocked: {}, recentCases: [],
     stats: { total: 0, deaths: 0, failures: 0, streak: 0, prevDeath: false,
              dischargeCount: 0, discharges: {}, dischargeTags: {}, bestMin: null },
   };
@@ -27,7 +28,7 @@ function load() {
     const st = Object.assign(fresh().stats, d.stats || {});
     if (!st.discharges || typeof st.discharges !== 'object') st.discharges = {};
     if (!st.dischargeTags || typeof st.dischargeTags !== 'object') st.dischargeTags = {};
-    return { unlocked: d.unlocked || {}, stats: st };
+    return { unlocked: d.unlocked || {}, stats: st, recentCases: Array.isArray(d.recentCases) ? d.recentCases : [] };
   } catch (e) { return fresh(); }
 }
 let ST = load();
@@ -54,13 +55,35 @@ function logText(l) {
   return String((l && (l[1] != null ? l[1] : l[0])) || '');
 }
 
-/* 单例用过的不同药物名（从「给予 xxx」日志里抽） */
+/* 以实际给入的药物去重，并从日志补齐旧医嘱。 */
 function givenNames(S) {
   const set = new Set();
+  const drugs = root.SUBSTANCES?.DRUGS || [];
+  const orders = S.given || [];
+  let firstPlayerOrder = 0;
+  for (const [id, dose] of S.cas?.init?.preload || []) {
+    const order = orders[firstPlayerOrder];
+    // 只跳过接诊时系统按病例写入的免费医嘱，保留紧接着开立的同种药物。
+    if (order?.id === id && order.d === dose && order.t === 0 && order.cost === 0) firstPlayerOrder++;
+  }
+  const lastPumpEvent = new Map();
+  for (const order of orders.slice(firstPlayerOrder).reverse()) {
+    let received = order.d > 0;
+    if (order.pumpAction) {
+      const end = lastPumpEvent.get(order.id) ?? S.t;
+      lastPumpEvent.set(order.id, order.t);
+      received = ['start', 'adjust', 'resume'].includes(order.pumpAction) && end > order.t;
+    } else if (order.infusionMinutes) {
+      received = received && (order.stoppedAt ?? S.t) > order.t;
+    }
+    const drug = root.SUBSTANCES?.byId(order.id);
+    if (received && drug?.kind === 'drug') set.add(drug.n);
+  }
   for (const l of (S.log || [])) {
-    const t = logText(l);
-    if (t.startsWith('给予 ')) set.add(t.slice(3).split(/[\s\d]/)[0]);
-    else if (t.startsWith('给药')) set.add(t);
+    const text = l[0] === '给药' ? l[1] : logText(l).match(/^给予\s+(.+)/)?.[1];
+    if (!text) continue;
+    const name = String(text).split(/[\s（(]/)[0];
+    if (drugs.some(drug => drug.n === name) || Object.values(root.LIFE?.DRUGS || {}).some(drug => drug.name === name)) set.add(name);
   }
   return set;
 }
@@ -99,10 +122,15 @@ function noPressorUsed(S) {
 
 const SHOCK_TAGS = ['sepsis', 'bleed', 'pe'];
 
+function independentGuidance(S, allowed) {
+  const levels = S.usedGuidanceLevels ?? [S.admissionSettings?.level, S._level].filter(Boolean);
+  return levels.length > 0 && levels.every(level => allowed.includes(level)) && !S.usedMentorHelp && !(S.penalties > 0);
+}
+
 /* ---------- 成就清单 ---------- */
 const list = [
-  { id:'on_your_own', name:'自己扛', desc:'把指导强度调到「主治」或「专家」，独立治愈出院',
-    check:(S) => !!S.discharged && (S._level === 'attending' || S._level === 'expert') },
+  { id:'on_your_own', name:'自己扛', desc:'全程使用「主治」或「专家」，未获得带教帮助并治愈出院',
+    check:(S, c) => c.cleanDischarge && independentGuidance(S, ['attending', 'expert']) },
 
   { id:'ward_full', name:'四张床的夜班', desc:'同时管到 4 张床，并成功送出一位患者',
     check:(S) => !!S.discharged && (S._beds || 1) >= 4 },
@@ -110,8 +138,8 @@ const list = [
   { id:'nightmare', name:'地狱难度', desc:'病例难度 5 时治愈出院',
     check:(S) => !!S.discharged && (S.diff || 0) >= 5 },
 
-  { id:'teaching_free', name:'全凭手感', desc:'专家模式下零提示完成一例抢救',
-    check:(S) => !!S.discharged && S._level === 'expert' && !(S.penalties > 0) },
+  { id:'teaching_free', name:'全凭手感', desc:'全程使用「专家」，零带教提示并治愈出院',
+    check:(S, c) => c.cleanDischarge && independentGuidance(S, ['expert']) },
 
 
 
@@ -140,7 +168,7 @@ const list = [
     check:(S, c) => c.cleanDischarge && c.score >= 100 },
 
   { id:'frugal', name:'三百块救回来', desc:'总费用不超过 300 元仍治愈出院',
-    check:(S) => !!S.discharged && (S.cost || 0) <= 300 },
+    check:(S) => !!S.discharged && finance.costSummary(S).total <= 300 },
 
   { id:'polypharm', name:'行走的药典', desc:'单例使用 6 种以上不同药物并出院',
     check:(S, c) => !!S.discharged && c.givenCount >= 6 },
@@ -166,12 +194,18 @@ function unlocked() { return new Set(Object.keys(ST.unlocked)); }
 
 function evaluate(S) {
   if (!S) return [];
+  if (S.usedGuidanceLevels?.includes('learning') || S.admissionSettings?.level === 'learning' || S._level === 'learning') return [];
   const st = ST.stats;
   const discharged = !!S.discharged;
   const death = !!S.death;
   const status = S.dischargeOutcome?.status;
   const failed = status === 'failed';
   if (!(discharged || death || failed)) return [];
+  // 上次归档后若病房存档写入中断，同一张结束的床位会在重载时再次进入这里。
+  if (S._wardRecordId) {
+    if (ST.recentCases.includes(S._wardRecordId)) return [];
+    ST.recentCases = [S._wardRecordId, ...ST.recentCases].slice(0, 30);
+  }
 
   /* 先更新累计统计，再判定（这样「首例出院」等能算上本局） */
   st.total += 1;

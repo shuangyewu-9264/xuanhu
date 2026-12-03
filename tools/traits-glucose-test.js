@@ -31,12 +31,40 @@ for (const [trait, drug, effect] of [
   const reacted = bed('sepsis', [trait]);
   for (const S of [control, reacted]) {
     assert.ok(E.give(S, drug));
-    advance(S, 2);
+    advance(S, effect === 'bronchospasm' ? 8 : 2);
   }
   assert.ok(reacted[effect] > 0);
   assert.ok(reacted.spo2 < control.spo2 - 3);
   assert.ok(reacted.pao2 < control.pao2 - 10);
   assert.ok(reacted.do2 < control.do2);
+}
+
+/* 用同一稳定基线比较不同选择性、剂量和停泵后的效应。 */
+{
+  function response(id, dose, route) {
+    const S = E.create({ id: 'airway', name: '气道反应对照', tags: [], goals: [],
+      init: { ...G.BASE }, traits: [T.byId('asthma_hx')] }, identity);
+    assert.equal(E.give(S, id, dose, route), dose);
+    assert.equal(S.bronchospasm || 0, 0, '开单时药物尚未起效');
+    advance(S, 40);
+    return S;
+  }
+  const tiny = response('metoprolol', 0.01, '口服');
+  const selective = response('metoprolol', 25, '口服');
+  const higher = response('metoprolol', 50, '口服');
+  const nonselective = response('propranolol', 20, '口服');
+  assert.ok(tiny.bronchospasm < selective.bronchospasm && selective.bronchospasm < nonselective.bronchospasm);
+  assert.ok(selective.bronchospasm < higher.bronchospasm);
+  const pumped = response('esmolol', 50, '持续静脉泵入');
+  const before = pumped.bronchospasm;
+  assert.ok(before > 0);
+  E.stopPump(pumped, 'esmolol');
+  const saved = JSON.parse(JSON.stringify(pumped));
+  const resumed = { ...saved, cas: pumped.cas };
+  E.restorePatient(resumed);
+  for (const S of [pumped, resumed]) advance(S, 15);
+  assert.ok(pumped.bronchospasm > 0 && pumped.bronchospasm < before);
+  assert.equal(resumed.bronchospasm, pumped.bronchospasm);
 }
 
 /* 同一过敏体质对照口服青霉素、三种静脉 β-内酰胺与糖肽类。 */
@@ -55,13 +83,15 @@ for (const route of ['口服', '静滴']) {
     advance(S, 0.5);
     return S;
   }
-  const qt = exposed(['long_qt']).qtRisk;
-  const warnings = S => S.log.filter(entry => entry[2] === 'warn' && entry[1].includes('G6PD')).length;
-  assert.equal(warnings(exposed(['g6pd'])), 1);
+  const qt = exposed(['long_qt']);
+  const warnings = (S, trait) => S.log.filter(entry => entry[2] === 'warn' && entry[1].includes(trait)).length;
+  assert.equal(warnings(qt, '长 QT'), 1);
+  assert.equal(warnings(exposed(['g6pd']), 'G6PD'), 1);
   for (const traits of [['long_qt', 'g6pd'], ['g6pd', 'long_qt']]) {
     const S = exposed(traits);
-    assert.equal(S.qtRisk, qt);
-    assert.equal(warnings(S), 1);
+    assert.equal(S.qtRisk, qt.qtRisk);
+    assert.equal(warnings(S, '长 QT'), 1);
+    assert.equal(warnings(S, 'G6PD'), 1);
     assert.equal(S.hemolysis || 0, 0);
   }
 }
@@ -105,41 +135,124 @@ for (const id of ['aspirin', 'vitamin_k', 'furosemide', 'acetaminophen']) {
   assert.ok(Math.abs(patient.rbcMass - restored.rbcMass) < 1e-8);
 }
 
-/* 给药引起的循环骤停只记录一次，也不能把心静止变成可除颤节律。 */
-{
-  const S = bed('sepsis', ['long_qt']);
-  const give = () => assert.ok(E.give(S, 'levofloxacin', 500, '口服'));
-  give();
-  assert.equal(S.rhythm, 'sinus');
-  give();
-  assert.equal(S.rhythm, 'vf');
-  assert.equal(S.events.filter(e => e.id === 'vf').length, 1);
-  assert.equal(S.arrests, 1);
-  assert.equal(S.co, 0);
-  S._vfMin = 2;
-  give();
-  assert.equal(S._vfMin, 2);
-  S.rhythm = 'asystole';
-  give();
-  assert.equal(S.rhythm, 'asystole');
-  assert.equal(S.arrests, 1);
-  assert.equal(S.events.filter(e => e.id === 'vf').length, 1);
+function longQtBed() {
+  return E.create({ id: 'qt-exposure', init: { ...G.BASE }, traits: [T.byId('long_qt')] }, identity);
 }
 
-/* 静滴首剂触发室颤时，同一拍须保留停搏后的生命体征。 */
+/* 同药重复给药的有效期重叠能诱发骤停，开单与起效之间保留识别时间。 */
 {
-  const S = bed('sepsis', ['long_qt']);
-  assert.equal(E.give(S, 'levofloxacin', 500, '口服'), 500);
-  assert.equal(E.give(S, 'levofloxacin', 500, '静滴'), 500);
+  const S = longQtBed();
+  const give = () => assert.equal(E.give(S, 'ondansetron', 4, '静推'), 4);
+  give();
+  give();
   assert.equal(S.rhythm, 'sinus');
-  E.tick(S, 1);
+  advance(S, 1);
+  assert.equal(S.qtRisk, 0);
+  assert.equal(S.rhythm, 'sinus');
+  for (let second = 0; second < 15 * 60 && !E.isArrest(S); second++) E.tick(S, 1);
   assert.equal(S.rhythm, 'vf');
+  assert.ok(S.qtRisk > 1.25);
+  const vfEvents = () => S.events.filter(event => event.id === 'vf');
+  assert.equal(vfEvents().length, 1);
+  assert.match(vfEvents()[0].msg, /长 QT.*室颤/);
+  assert.equal(vfEvents()[0].t, S.t);
   assert.equal(S.arrests, 1);
-  assert.equal(S.events.find(e => e.id === 'vf')?.t, S.t);
   assert.deepEqual([S.hr, S.sv, S.co, S.rr, S.spontaneousRr, S.gcs], [0, 0, 0, 0, 0, 3]);
   assert.equal(S._vfMin, 0);
   E.tick(S, 1);
   assert.ok(S._vfMin > 0);
+  const arrestMinutes = S._vfMin;
+  give();
+  assert.equal(S._vfMin, arrestMinutes);
+  S.rhythm = 'asystole';
+  give();
+  E.tick(S, 1);
+  assert.equal(S.rhythm, 'asystole');
+  assert.equal(S.arrests, 1);
+  assert.equal(vfEvents().length, 1);
+}
+
+/* 两种药的暴露可以叠加。结束的上一疗程和极小追加量不会形成危险叠加。 */
+{
+  const combination = longQtBed();
+  E.give(combination, 'amiodarone', 150, '静推');
+  E.give(combination, 'ondansetron', 4, '静推');
+  for (let second = 0; second < 15 * 60 && !E.isArrest(combination); second++) E.tick(combination, 1);
+  assert.equal(combination.rhythm, 'vf');
+
+  const separated = longQtBed();
+  E.give(separated, 'ondansetron', 4, '静推');
+  advance(separated, 220);
+  assert.equal(separated.qtRisk, 0);
+  assert.equal(separated.pk.length, 0);
+  assert.equal(separated.rhythm, 'sinus');
+  E.give(separated, 'ondansetron', 4, '静推');
+  E.give(separated, 'ondansetron', 0.01, '静推');
+  advance(separated, 15);
+  assert.ok(separated.qtRisk > 1 && separated.qtRisk < 1.01);
+  assert.equal(separated.rhythm, 'sinus');
+  assert.equal(separated.arrests, 0);
+}
+
+/* 输注以实送剂量起效。零输注和提前停输与完整输注的峰值有别。 */
+{
+  function expose(deliveredMinutes) {
+    const S = longQtBed();
+    E.give(S, 'amiodarone', 150, '静滴');
+    assert.equal(S.qtRisk, 0);
+    advance(S, deliveredMinutes);
+    if (deliveredMinutes < 10) assert.ok(E.stopInfusion(S, S.pk[0]));
+    advance(S, 11.75 - deliveredMinutes);
+    return S;
+  }
+  const [zero, partial, full] = [0, 2, 10].map(expose);
+  assert.equal(zero.qtRisk, 0);
+  assert.ok(partial.qtRisk > 0 && partial.qtRisk < 0.3);
+  assert.ok(full.qtRisk > 0.99);
+  for (const S of [zero, partial, full]) assert.equal(S.rhythm, 'sinus');
+}
+
+/* 左氧氟沙星两条目录途径分别完整起效时，单剂稳定，给药重叠才累积到发作。 */
+{
+  const iv = longQtBed(), oral = longQtBed(), combined = longQtBed();
+  assert.equal(E.give(iv, 'levofloxacin'), 500);
+  assert.equal(iv.pk[0].route, '静滴');
+  assert.equal(E.give(oral, 'levofloxacin', undefined, '口服'), 500);
+  assert.equal(E.give(combined, 'levofloxacin'), 500);
+  assert.equal(E.give(combined, 'levofloxacin', undefined, '口服'), 500);
+  for (const S of [iv, oral]) {
+    advance(S, 46);
+    assert.equal(S.rhythm, 'sinus');
+    assert.ok(S.qtRisk > 0.75 && S.qtRisk <= 1);
+  }
+  for (let elapsed = 0; elapsed < 60 * 60 && !E.isArrest(combined); elapsed += 10) E.tick(combined, 10);
+  assert.equal(combined.rhythm, 'vf');
+  assert.ok(combined.qtRisk > 1.25);
+}
+
+/* 旧档的计次被当前有效药代替代，已发生的节律、风险积分和记录继续保留。 */
+{
+  const original = longQtBed();
+  E.give(original, 'ondansetron', 4, '静推');
+  advance(original, 10);
+  original.qtRisk = 99;
+  original._vfRisk = 0.5;
+  const read = () => {
+    const saved = JSON.parse(JSON.stringify(original));
+    const restored = { ...saved, cas: original.cas };
+    E.restorePatient(restored, saved);
+    return restored;
+  };
+  const restored = read();
+  assert.equal(restored.qtRisk, 1);
+  assert.equal(restored._vfRisk, 0.5);
+  assert.equal(restored.given.length, 1);
+  assert.equal(restored.rhythm, 'sinus');
+  E.give(restored, 'ondansetron', 0.01, '静推');
+  advance(restored, 15);
+  assert.equal(restored.rhythm, 'sinus');
+  original.t += 220 * 60;
+  assert.equal(read().qtRisk, 0);
 }
 
 /* 过敏负荷随肾上腺素剂量有序下降，开单即停的输注没有作用。 */
@@ -206,4 +319,4 @@ for (const id of ['aspirin', 'vitamin_k', 'furosemide', 'acetaminophen']) {
   assert.ok(hhs.glu > control.glu + 0.1);
 }
 
-console.log('过敏低氧、肾上腺素剂量、CYP2C19 慢代谢与高渗病例糖输出验证通过');
+console.log('过敏低氧、肾上腺素剂量、长 QT 有效暴露、CYP2C19 慢代谢与高渗病例糖输出验证通过');

@@ -315,6 +315,19 @@ function finishTpe(S, fmt, action) {
   S.log.push([fmt(S.t), `${name} ${action}｜${progress}｜GCS ${S.gcs}，MAP ${S.map} mmHg`, 'info', S.t, null, true]);
 }
 
+function temperatureRate(id, difference) {
+  const { coolingRate, warmingRate } = TEMPERATURE_PROFILES[id];
+  return difference < 0 ? coolingRate : warmingRate;
+}
+
+function aorticTargetRemaining(S) {
+  const session = S.advancedCare?.aorticBypass;
+  if (!session?.active || session.trial || session.phase !== 'cooling' || S.aorticSurgeryCompletedAt != null) return Infinity;
+  const difference = session.target - S.temp;
+  const seconds = Math.abs(difference) / temperatureRate('aorticBypass', difference);
+  return seconds > 0 ? seconds : Infinity;
+}
+
 function regulateTemperature(S, id, seconds, fmt) {
   const session = S.advancedCare[id];
   if (!(seconds > 0)) return !session.trial;
@@ -323,9 +336,8 @@ function regulateTemperature(S, id, seconds, fmt) {
     charge(S, id, DEVICES[id].hourlyCost * seconds / 3600, 'running');
     return false;
   }
-  const { coolingRate, warmingRate } = TEMPERATURE_PROFILES[id];
   const difference = session.target - S.temp;
-  const rate = difference < 0 ? coolingRate : warmingRate;
+  const rate = temperatureRate(id, difference);
   const needed = Math.abs(difference) / rate;
   const elapsed = session.phase === 'rewarming' ? Math.min(seconds, needed) : seconds;
   S.temp += Math.sign(difference) * Math.min(Math.abs(difference), rate * elapsed);
@@ -399,7 +411,7 @@ function ecmoFlow(S) {
 }
 
 const API = { DEVICES, active, status, restore, action, advance, temperatureDevice, regulateTemperature,
-  AORTIC_PREP_STABILITY, trackAorticStability, aorticStableSeconds, finish, dischargeBlockers, hadEcmo, hasEcmo, ecmoFlow,
+  AORTIC_PREP_STABILITY, aorticTargetRemaining, trackAorticStability, aorticStableSeconds, finish, dischargeBlockers, hadEcmo, hasEcmo, ecmoFlow,
   trialAction, ecmoSupportFraction, tpeStartBlocker, tpeAccessBlocker, tpeRemainingSeconds, advanceTpe, finishTpe,
   eegReading, monitor(S) {
     if (active(S, 'eeg')) updateEeg(S, S.advancedCare.eeg);

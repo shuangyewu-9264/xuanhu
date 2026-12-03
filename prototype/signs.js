@@ -19,6 +19,7 @@ const LEVEL_RANK = { critical: 0, warning: 1, info: 2 };
 let memory = [];
 
 const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
+const pulsatile = (s, S) => root.LIFE?.hasPulse?.(S) ?? (s.sys > s.dia);
 
 function safeLS() {
   try {
@@ -109,7 +110,13 @@ const SIGNS = [
     id: 'severe_hypotension', name: '重度低血压', level: 'critical',
     brief: '收缩压低于 70 mmHg，重要脏器灌注不足。',
     causes: '失血、脓毒症、心源性休克、过敏性休克',
-    test: s => s.sys > 0 && s.sys < 70,
+    test: (s, S) => pulsatile(s, S) && s.sys > 0 && s.sys < 70,
+  },
+  {
+    id: 'arrest_low_perfusion', name: '骤停后灌注不足', level: 'warning',
+    brief: '无自主搏动时灌注不足，请立即评估复苏支持。',
+    causes: '自主循环尚未恢复、复苏支持不足、严重低氧',
+    test: (s, S) => !pulsatile(s, S) && root.LIFE?.arrestPerfusionInadequate?.(S),
   },
 
   /* ===== 电解质 ===== */
@@ -275,25 +282,25 @@ const SIGNS = [
     id: 'hypotension', name: '低血压', level: 'warning',
     brief: '收缩压低于 90 mmHg，需判断是容量、泵功能还是血管张力问题。',
     causes: '失血、脱水、脓毒症、心源性休克、过敏',
-    test: s => s.sys < 90 && s.sys >= 70,
+    test: (s, S) => pulsatile(s, S) && s.sys < 90 && s.sys >= 70,
   },
   {
     id: 'hypertensive_crisis', name: '高血压急症', level: 'warning',
     brief: '收缩压高于 180 mmHg，需评估靶器官损害。',
     causes: '原发性高血压失控、嗜铬细胞瘤、子痫、停药反跳',
-    test: s => s.sys > 180,
+    test: (s, S) => pulsatile(s, S) && s.sys > 180,
   },
   {
     id: 'narrow_pulse_pressure', name: '脉压差缩小', level: 'info',
     brief: '脉压差小于 25 mmHg，常见于心排血量下降或容量不足。',
     causes: '心源性休克、心包填塞、严重低血容量',
-    test: s => s.sys > 0 && (s.sys - s.dia) < 25 && s.sys >= 70,
+    test: (s, S) => pulsatile(s, S) && (s.sys - s.dia) < 25 && s.sys >= 70,
   },
   {
     id: 'shock_pattern', name: '休克状态', level: 'warning',
     brief: '低血压合并乳酸升高，提示组织灌注不足。',
     causes: '失血性、感染性、心源性、过敏性休克',
-    test: s => s.sys < 90 && s.lac > 2,
+    test: (s, S) => pulsatile(s, S) && s.sys < 90 && s.lac > 2,
   },
 
   /* ===== 体温 ===== */

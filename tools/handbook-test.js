@@ -91,6 +91,8 @@ const EXPECT = {
   thyroid: '甲状腺危象', hypogly: '低血糖', asthma: '支气管哮喘急性发作',
   organophosphate: '有机磷中毒', apap: '对乙酰氨基酚中毒',
   htnEmergency: '高血压急症', hyponatremia: '低钠血症', pe: '急性肺栓塞',
+  co: '一氧化碳中毒', aki: '急性肾损伤', tbi: '颅内血肿伴颅压升高',
+  ectopic: '失血性休克', trauma: '失血性休克',
 };
 const KEYWORD = {
   highK: '高钾', dka: '酮症酸中毒', bleed: '出血', sepsis: '感染性休克',
@@ -112,6 +114,7 @@ const COMPLICATIONS = {
   '低钠血症': ['心室颤动', '急性呼吸衰竭'],
   '对乙酰氨基酚中毒': ['急性肾损伤', '心静止'],
   '有机磷中毒': ['急性呼吸衰竭', '心静止', '心室颤动'],
+  '急性肾损伤': ['高钾血症', '代谢性酸中毒'],
 };
 
 function expectedOf(C) {
@@ -165,13 +168,18 @@ for (let i = 1; i <= 20; i++) {
   if (!validShape(dx0) || !validShape(dx1)) { shapeBad += 1; check(false, `seed ${seed} 返回结构不完整`); }
   if (dx1.primary) nonEmpty += 1; else check(false, `seed ${seed} 主诊断为空`);
 
+  if (seed === 7932) {
+    check(dx0.primaryId === 'co' && dx1.primaryId === 'co', '显著 COHb 升高应归类为一氧化碳中毒');
+    check(!D.classifyAll(S0, 0).some(dx => dx.primaryId === 'septicShock'), '感染负荷为零的发热和低灌注不能单独归类为感染性休克');
+  }
+
   const expected = expectedOf(C);
   const m = matchOf(dx1.primary, expected);
   if (m.mark === '✓') exact += 1;
   else if (m.mark === '≈') approx += 1;
-  else { mismatch += 1; warn(`seed ${seed}（${expected.join('/') || C.name}）分类为「${dx1.primary}」，请人工核对`); }
+    else { mismatch += 1; warn(`seed ${seed}（${C.name}）分类为「${dx1.primary}」，请人工核对`); }
 
-  const cases = (expected.length ? expected : [C.name || '?']).join(' + ');
+  const cases = C.name || '?';
   console.log([
     String(seed).padEnd(4),
     cases.slice(0, 22).padEnd(22),

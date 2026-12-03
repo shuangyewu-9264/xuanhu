@@ -232,6 +232,187 @@ async function checkAuxiliarySearch(page) {
   }
 }
 
+async function checkCoOximetry(page) {
+  const before = await page.evaluate(() => {
+    const game = window.__LIFE_GAME;
+    game.startCase(window.CASEGEN.generate(6, 43, ['co']), true, 6);
+    const { S } = game;
+    return { cost: S.cost, result: Number((S.coHb * 100).toFixed(1)) };
+  });
+  await page.locator('#admissionIntro').click();
+  assert.doesNotMatch(await page.locator('#states').innerText(), /一氧化碳|碳氧血红蛋白|COHb/);
+  await page.locator('#btnBlood').click();
+  assert.doesNotMatch(await page.locator('#dKv').innerText(), /碳氧血红蛋白|COHb/);
+  await page.locator('#detailX').click();
+
+  const rows = page.locator('#sheetList');
+  const search = rows.getByRole('searchbox', { name: '搜索辅助检查' });
+  const coox = rows.getByRole('button', { name: /^血液共氧测定/ });
+  const reopenChecks = async () => {
+    await page.locator('#btnBody').click();
+    await search.fill('cohb');
+  };
+  await reopenChecks();
+  assert.match(await coox.innerText(), /10 min\s+¥150/);
+  await coox.click();
+  await coox.click();
+  assert.match(await coox.innerText(), /待出报告/);
+  assert.equal(await rows.getByRole('button', { name: '查看上次报告' }).count(), 0);
+  assert.equal(await page.evaluate(() => window.__LIFE_GAME.S.cost), before.cost + 150);
+  await page.reload();
+  await enterWard(page);
+  await reopenChecks();
+  assert.match(await coox.innerText(), /待出报告/);
+  assert.equal(await page.evaluate(() => window.__LIFE_GAME.S.cost), before.cost + 150);
+
+  await page.evaluate(() => {
+    const { S, E } = window.__LIFE_GAME;
+    E.ACTIONS.oxygen.apply(S);
+    for (let index = 0; index < 10; index++) E.tick(S, 60);
+    window.tickWard();
+  });
+  await rows.getByRole('button', { name: '查看上次报告' }).click();
+  const report = page.locator('#dKv');
+  const sample = report.locator('dt').filter({ hasText: /碳氧血红蛋白/ }).locator('xpath=following-sibling::dd[1]');
+  assert.equal(await sample.innerText(), `${before.result} % 偏高`);
+  assert.match(await report.innerText(), /采集时间\s+00:00:00\s+回报时间\s+00:10:00/);
+  const contents = await report.innerText();
+  assert.match(contents, /静脉全血/);
+  assert.match(contents, /采样时 FiO₂\s+21%/);
+  assert.match(contents, /判读参考/);
+  await page.locator('#detailX').click();
+  await page.locator('#sheetClose').click();
+}
+
+async function admitClinicalCase(page, ids, difficulty, init = {}) {
+  await page.evaluate(({ ids, difficulty, init }) => {
+    const spec = window.CASEGEN.generate(difficulty, 41, ids);
+    Object.assign(spec.init, init);
+    window.__LIFE_GAME.startCase(spec, true, difficulty);
+  }, { ids, difficulty, init });
+  const intro = page.locator('#admissionIntro');
+  await intro.click();
+  await intro.waitFor({ state: 'detached' });
+}
+
+async function checkIonizedCalcium(page) {
+  await admitClinicalCase(page, ['fibrinogenBleed'], 7, { ca: 0.71 });
+  await page.locator('#btnBlood').click();
+  assert.doesNotMatch(await page.locator('#dKv').innerText(), /离子钙|0\.71/);
+  await page.locator('#detailX').click();
+  await page.locator('#btnBody').click();
+  const rows = page.locator('#sheetList');
+  await rows.getByRole('searchbox').fill('游离钙');
+  const order = rows.getByRole('button', { name: /^床旁离子钙/ });
+  assert.match(await order.innerText(), /3 min\s+¥65/);
+  const cost = await page.evaluate(() => window.__LIFE_GAME.S.cost);
+  await order.click();
+  assert.match(await order.innerText(), /待出报告/);
+  assert.equal(await rows.getByRole('button', { name: '查看上次报告' }).count(), 0);
+  await page.evaluate(() => {
+    const { S } = window.__LIFE_GAME;
+    S.ca = 1.20;
+    S.t = S.tests.poct_ica.readyAt;
+    window.tickWard();
+  });
+  const reported = rows.getByRole('button', { name: '查看上次报告' });
+  const report = page.locator('#dKv');
+  await reported.click();
+  assert.match(await report.innerText(), /采集时间\s+00:00:00\s+回报时间\s+00:03:00/);
+  assert.match(await report.innerText(), /离子钙\s+0\.71 mmol\/L 偏低/);
+  await page.locator('#detailX').click();
+  await order.click();
+  assert.match(await order.innerText(), /待出报告/);
+  await page.evaluate(() => {
+    const { S } = window.__LIFE_GAME;
+    S.t = S.tests.poct_ica.readyAt;
+    window.tickWard();
+  });
+  assert.equal(await page.evaluate(() => window.__LIFE_GAME.S.cost), cost + 130);
+  await reported.click();
+  assert.match(await report.innerText(), /采集时间\s+00:03:00\s+回报时间\s+00:06:00/);
+  assert.match(await report.innerText(), /离子钙\s+0\.71 mmol\/L → 1\.2 mmol\/L/);
+  await page.locator('#detailX').click();
+  await page.locator('#sheetClose').click();
+}
+
+async function checkBedsideDiagnosticStates(page) {
+  const states = page.locator('#states');
+  const brain = page.locator('#opan');
+  const examine = async name => {
+    await page.locator('#btnBody').click();
+    const rows = page.locator('#sheetList');
+    await rows.getByRole('button', { name: /^床旁查体/ }).click();
+    await rows.getByRole('button', { name: new RegExp('^' + name) }).click();
+    const findings = await page.locator('#dKv').innerText();
+    await page.locator('#detailX').click();
+    await page.locator('#sheetClose').click();
+    return findings;
+  };
+
+  await admitClinicalCase(page, ['asthma'], 3);
+  assert.match(await states.innerText(), /支气管痉挛/);
+  assert.doesNotMatch(await states.innerText(), /气道水肿/);
+  assert.match(await examine('双肺听诊'), /哮鸣音/);
+  assert.doesNotMatch(await examine('观察气道与呼吸'), /喉鸣|烟灰/);
+
+  await admitClinicalCase(page, ['burn'], 3);
+  assert.match(await states.innerText(), /气道水肿/);
+  assert.doesNotMatch(await states.innerText(), /支气管痉挛/);
+  assert.match(await examine('观察气道与呼吸'), /吸气性喉鸣[\s\S]*烟灰/);
+  assert.doesNotMatch(await examine('双肺听诊'), /哮鸣音/);
+
+  await admitClinicalCase(page, ['burn', 'asthma'], 3, { airwayResistance: 0.82, burnAirwayResistance: 0.82, asthmaResistance: 0.20 });
+  assert.match(await states.innerText(), /气道水肿/);
+  assert.doesNotMatch(await states.innerText(), /支气管痉挛/);
+  assert.doesNotMatch(await examine('双肺听诊'), /哮鸣音/);
+
+  await admitClinicalCase(page, ['opioid'], 3);
+  await page.locator('#opTitle').selectOption('brain');
+  assert.match(await brain.innerText(), /瞳孔\s+双侧缩小/);
+  assert.doesNotMatch(await states.innerText(), /瞳孔散大/);
+  assert.match(await examine('检查双侧瞳孔'), /左侧瞳孔\s+明显缩小[^\n]*\s+右侧瞳孔\s+明显缩小/);
+
+  for (const difficulty of [3, 6]) {
+    await admitClinicalCase(page, ['tbi'], difficulty, { hematoma: 0.60, icp: 0.65 });
+    await page.locator('#opTitle').selectOption('brain');
+    if (difficulty === 3) {
+      assert.match(await states.innerText(), /左侧瞳孔散大/);
+      assert.match(await brain.innerText(), /瞳孔\s+左侧散大/);
+    } else {
+      assert.doesNotMatch(await states.innerText(), /瞳孔散大|血肿/);
+      assert.doesNotMatch(await brain.innerText(), /瞳孔|血肿/);
+    }
+    assert.match(await examine('检查双侧瞳孔'), /左侧瞳孔\s+散大，对光反应迟钝[^\n]*\s+右侧瞳孔\s+大小未见明显异常/);
+  }
+}
+
+async function checkTroponinState(page) {
+  const states = page.locator('#states');
+  const rows = page.locator('#sheetList');
+  const label = '高敏肌钙蛋白 I';
+  for (const [difficulty, value] of [[3, 26], [3, 27], [6, 27]]) {
+    await admitClinicalCase(page, ['stemi'], difficulty, { stemi: 0.60, troponin: value });
+    const abnormal = value > 26;
+    const elevation = states.getByRole('button', { name: '肌钙蛋白升高', exact: true });
+    assert.equal(await elevation.count(), Number(difficulty === 3 && abnormal));
+    await page.locator('#btnBody').click();
+    await rows.getByRole('searchbox').fill('肌钙蛋白');
+    await rows.getByRole('button', { name: new RegExp('^' + label) }).click();
+    await page.evaluate(() => {
+      const { S } = window.__LIFE_GAME;
+      S.t = S.tests.troponin.readyAt;
+      window.tickWard();
+    });
+    await rows.getByRole('button', { name: '查看上次报告' }).click();
+    const finding = page.locator('#dKv > dt').filter({ hasText: /^高敏肌钙蛋白 I$/ });
+    assert.equal(await finding.locator('xpath=following-sibling::dd[1]').innerText(),
+      `${value} ng/L（模拟值）${abnormal ? ' 偏高' : ''}`);
+    await page.locator('#detailX').click();
+    await page.locator('#sheetClose').click();
+  }
+}
+
 async function checkPresentationWarmup(page) {
   for (const fatal of [true, false]) {
     const result = await page.evaluate(fatal => {
@@ -550,8 +731,12 @@ async function main() {
     await checkLavageOrder(page);
     await page.locator('#sheetClose').click();
     await checkAuxiliarySearch(page);
+    await checkCoOximetry(page);
+    await checkIonizedCalcium(page);
+    await checkBedsideDiagnosticStates(page);
+    await checkTroponinState(page);
     assert.deepEqual(errors, []);
-    console.log('Presentation warmup, emergency intake, report reload, action deductions, specialty handoff, expert guidance, gastric lavage and auxiliary test search passed.');
+    console.log('Presentation warmup, emergency intake, report reload, action deductions, specialty handoff, expert guidance, gastric lavage, auxiliary test search and diagnostic findings passed.');
   } finally {
     await browser.close();
   }

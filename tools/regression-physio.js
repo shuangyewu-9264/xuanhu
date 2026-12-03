@@ -475,7 +475,7 @@ function check(name, ok, detail) { out.push({ name, ok, detail }); }
   const tamponade = E.signDischarge(specialty('tamponade', { tamponade: 0.50 }));
   const coOutcome = E.signDischarge(co);
   check('专属病例的重大问题可独立触发失败', co.spo2 >= 94 && coOutcome.status === 'failed' &&
-    coOutcome.majorReasons.includes('碳氧血红蛋白 55%') && ptx.status === 'failed' &&
+    coOutcome.majorReasons.includes('碳氧血红蛋白 55.0%，本例出院目标 ≤10%') && ptx.status === 'failed' &&
     ptx.majorReasons.some(reason => reason.includes('胸腔内压')) && tamponade.status === 'failed' &&
     tamponade.majorReasons.some(reason => reason.includes('心包内压')) &&
     E.signDischarge(specialty('co', { coHb: 0.13 })).status === 'penalized' &&
@@ -1365,6 +1365,64 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
     restored.pao2 < 200 && Math.abs(restored.spo2 - E.hill(restored.pao2) * 100) < 0.01 &&
     restored.labSnap.abg === oldSample && oldSample.s.pao2 === 631 && !oldSample.s.oxygenModelVersion,
     `实时 PaO₂ ${Math.round(restored.pao2)} mmHg，旧报告 631 mmHg`);
+}
+
+{
+  const ventilated = (fio2, init = {}) => E.create({ id: 'gas-exchange-test',
+    init: { ...G.BASE, vent: 1, ventFio2: fio2, ...init } });
+  function advance(bed, seconds) {
+    const until = bed.t + seconds;
+    while (bed.running && bed.t < until) {
+      E.tick(bed, 2);
+      G.step(bed, 2, E);
+    }
+  }
+
+  const lowVentilation = ventilated(0.21, { ventRate: 6, ventFlow: 10 });
+  const pureOxygen = ventilated(1);
+  advance(lowVentilation, 6 * 60);
+  advance(pureOxygen, 15 * 60);
+  check('肺泡氧分压响应完整吸氧比例与重度低通气', lowVentilation.paco2 > 125 &&
+    lowVentilation.endCapillaryPo2 < 20 && pureOxygen.endCapillaryPo2 > 660 &&
+    Math.abs(pureOxygen.endCapillaryPo2 + pureOxygen.paco2 - 706) < 1,
+    `室气重度低通气 ${lowVentilation.endCapillaryPo2.toFixed(1)} mmHg，纯氧 ${pureOxygen.endCapillaryPo2.toFixed(1)} mmHg`);
+
+  const coExposures = [0.21, 0.50, 0.89, 0.91, 1].map(fio2 => ventilated(fio2, { coHb: 0.35 }));
+  for (const bed of coExposures) advance(bed, 74 * 60);
+  const shunted = ventilated(1, { coHb: 0.35, shuntSrc: { other: 0.30 } });
+  advance(shunted, 74 * 60);
+  const [roomAir, moderate, below90, above90, full] = coExposures.map(bed => bed.coHb);
+  check('COHb 随实际氧浓度连续清除，常压纯氧约 74 分钟减半',
+    coExposures.every(bed => bed.running) && shunted.running && shunted.coHb > full + 0.05 &&
+    shunted.pao2 < coExposures.at(-1).pao2 && roomAir > moderate && moderate > below90 &&
+    below90 > above90 && below90 - above90 < 0.01 && above90 > full &&
+    Math.abs(full - 0.175) < 0.008 && Math.abs(roomAir - 0.298) < 0.008,
+    `74 分钟后 COHb ${coExposures.map(bed => `${(bed.coHb * 100).toFixed(1)}%`).join(' / ')}，纯氧合并分流 ${(shunted.coHb * 100).toFixed(1)}%`);
+
+  const poisoned = E.create(G.generate(2, 101, ['co']));
+  E.ACTIONS.oxygen.apply(poisoned);
+  advance(poisoned, 194 * 60);
+  const treated = poisoned.coHb < 0.10 && poisoned.gcs === 15 && !E.dischargeCheck(poisoned).ok;
+  E.ACTIONS.oxygen_off.apply(poisoned);
+  advance(poisoned, 6 * 60);
+  check('一氧化碳病例可经给氧、撤氧和观察恢复', treated && poisoned.running && E.dischargeCheck(poisoned).ok,
+    `入院 200 分钟，COHb ${(poisoned.coHb * 100).toFixed(1)}%，室内空气 SpO₂ ${poisoned.spo2.toFixed(1)}%`);
+
+  function obstructed(flow, chronic = false) {
+    const scenario = G.generate(2, 101, ['asthma']);
+    if (chronic) Object.assign(scenario.init, { chronicPaco2: 46, vdvt: 0.42 });
+    const bed = E.create(scenario);
+    E.setOxygenFlow(bed, flow);
+    advance(bed, 15 * 60);
+    return bed;
+  }
+  const titrated = obstructed(5, true), excessive = obstructed(60, true);
+  const asthmaTitrated = obstructed(5), asthmaHigh = obstructed(60);
+  check('急性气流阻塞合并慢性潴留时高氧可加重高碳酸血症',
+    titrated.spo2 >= 88 && titrated.spo2 <= 92 && excessive.spo2 > titrated.spo2 &&
+    excessive.paco2 > titrated.paco2 + 15 && excessive.ph < titrated.ph - 0.08 &&
+    Math.abs(asthmaHigh.paco2 - asthmaTitrated.paco2) < 3,
+    `慢阻肺 PaCO₂ ${titrated.paco2.toFixed(1)} → ${excessive.paco2.toFixed(1)} mmHg，pH ${titrated.ph.toFixed(2)} → ${excessive.ph.toFixed(2)}`);
 }
 
 {
@@ -2303,6 +2361,64 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
         `入院后 ${Math.round(bed.t / 60)} 分钟，${outcome}`);
     }
   }
+}
+
+// 累计药效应结算每个与疗程重叠的时段，快进途中越过起效及结束时点也一样。
+{
+  const makeBed = () => E.create({ id: 'bolus-timestep', init: { ...G.BASE } });
+  const bolus = globalThis.SUBSTANCES.byId('aspirin');
+  const end = bolus.dur * 1.8 * 60 + 1;
+  const cutoff = 60 * 60;
+  const compare = seconds => {
+    const shortSteps = makeBed(), longStep = makeBed();
+    for (const bed of [shortSteps, longStep]) E.give(bed, 'aspirin');
+    for (let elapsed = 0; elapsed < seconds; elapsed += 60) E.tick(shortSteps, Math.min(60, seconds - elapsed));
+    E.tick(longStep, seconds);
+    return { shortSteps, longStep, matched: Math.abs(shortSteps.coag - longStep.coag) < 1e-10 };
+  };
+  const partial = compare(cutoff);
+  const completed = compare(end);
+  check('累计药效跨起效和结束时点按有效时间积分', partial.matched && completed.matched &&
+    partial.longStep.coag < 1 && completed.longStep.coag < partial.longStep.coag &&
+    completed.longStep.pk.length === 0 && completed.shortSteps.pk.length === 0,
+  '对照 60 秒拆步与单次推进，完成疗程后的凝血值 ' + completed.longStep.coag.toFixed(6));
+}
+
+// 同一床旁入口选择的拮抗途径，分别影响起效和作用时间。保存等待中的肌注医嘱再恢复。
+{
+  const spec = { ...E.CASES.opioid, prehospitalAccess: { type: 'piv' } };
+  const iv = E.create(spec), im = E.create(spec);
+  for (const bed of [iv, im]) E.setOxygenFlow(bed, 15);
+  assert.equal(E.orderMedication(iv, 'naloxone', 0.4, '静推').status, 'given');
+  assert.equal(E.orderMedication(im, 'naloxone', 0.8, '肌注').status, 'given');
+  for (const bed of [iv, im]) for (let second = 0; second < 240; second++) E.tick(bed, 1);
+  const respiratoryDifference = iv.rr - im.rr;
+  const firstRouteActive = iv.naloxoneUntil === 2760 && im.naloxoneUntil === -1;
+  const { cas, ...state } = im;
+  const saved = JSON.parse(JSON.stringify(state));
+  const restored = Object.assign(E.create(cas), saved);
+  E.restorePatient(restored, saved);
+  for (const bed of [iv, restored]) for (let second = 240; second < 2761; second++) E.tick(bed, 1);
+  const started = bed => bed.log.filter(entry => entry[1] === '纳洛酮拮抗阿片作用').map(entry => entry[3]);
+  const timingMatches = iv.naloxoneUntil < iv.t && restored.naloxoneUntil === 5700 &&
+    started(iv).join(',') === '60' && started(restored).join(',') === '300';
+  assert.equal(E.orderMedication(restored, 'naloxone', 0.4, '静推').status, 'given');
+  E.tick(restored, 60);
+  check('纳洛酮分途径起效、持续且读档只结算一次', firstRouteActive && respiratoryDifference > 3 &&
+    timingMatches && started(restored).join(',') === '300,2821' && restored.naloxoneUntil === 5700,
+  '第 240 秒呼吸频率差 ' + respiratoryDifference.toFixed(2) + ' 次/分，较短复用医嘱保留更久的在效窗口');
+}
+
+// 同一拍内由无脉性室速转入心静止，趋势采样应同时更新心率。
+{
+  const bed = E.create({ id: 'asystole-transition', init: { ...G.BASE, rhythm: 'pulseless_vt' } });
+  assert.equal(bed.hr, 190);
+  bed.t = 14;
+  bed._vfMin = 3.49;
+  E.tick(bed, 1);
+  check('无脉性室速转为心静止时心率与趋势同拍更新', bed.rhythm === 'asystole' && bed.hr === 0 &&
+    bed.history.at(-1)?.hr === 0 && bed.events.some(event => event.id === 'asystole' && event.t === 15),
+  '心静止事件与趋势均取第 15 秒');
 }
 
 const fails = out.filter(x => !x.ok);

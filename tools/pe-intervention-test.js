@@ -36,7 +36,7 @@ const stable = Object.assign(clone(bed), { map: 85, hematoma: 0, bleedingSites: 
 const stableLysis = startLysis(stable);
 assert.equal(procedure.start(stable).ok, false, '稳定患者刚开始溶栓，应先观察反应');
 // 正常的压力读数也可能来自循环支持。只有气体交换支持的 VV-ECMO 单独作对照。
-for (const [support, eligible] of [['dobutamine', true], ['vaEcmo', true], ['vvEcmo', false]]) {
+for (const [support, eligible] of [['dobutamine', true], ['vaEcmo', true], ['iabp', true], ['vvEcmo', false]]) {
   const patient = clone(stable);
   if (support === 'dobutamine') assert.ok(E.give(patient, support, 5, '泵入'));
   else assert.ok(E.advancedDeviceAction(patient, support, true).ok);
@@ -51,6 +51,20 @@ stable.t += (stableLysis.infusionMinutes + 15) * 60;
 assert.equal(procedure.start(stable).ok, false, '旧造影未反映溶栓后血栓负荷');
 reportCtpa(stable);
 assert.equal(procedure.start(stable).ok, true, '复评仍有显著残余血栓');
+
+{
+  const evolving = Object.assign(clone(bed), { clot: 0.1, map: 60 });
+  const earlyReport = reportCtpa(evolving);
+  assert.equal(earlyReport.values.pulmonaryClotBurden, 0.1);
+  assert.ok(earlyReport.rows.some(row => row.label === '肺动脉' && row.flag === '异常'));
+  evolving.clot = 0.5;
+  const before = evolving.cost;
+  assert.match(procedure.start(evolving).reason, /近期造影.*复查/);
+  assert.equal(evolving.cost, before, '仅有较小血栓的旧造影时不收取取栓费用');
+  reportCtpa(evolving);
+  assert.equal(procedure.start(evolving).ok, true, '新造影记录显著负荷后可启动取栓');
+}
+
 bed.map = 60;
 assert.ok(E.reports(bed, 'ctpa').at(-1).rows.some(row => row.flag === '异常'));
 const before = bed.cost;
@@ -93,6 +107,29 @@ advance(restored, 10);
 assert.equal(restored.log.filter(row => row[1]?.includes('导管取栓完成')).length, 1);
 assert.equal(restored.cost, before + procedure.cost);
 assert.equal(procedure.active(bed), true, '读档后操作独立');
+
+{
+  const patient = E.create({ id: 'pe-timing', seed: 7, diff: 7, init: { ...G.BASE, clot: 0.85 } });
+  reportCtpa(patient);
+  assert.equal(procedure.start(patient).ok, true);
+  const dueAt = patient.peIntervention.dueAt;
+  patient.t = dueAt - 21;
+  assert.ok(E.startAccess(patient, 'io').ok);
+  const split = clone(patient);
+
+  E.tick(patient, 26);
+  E.tick(split, 20);
+  assert.equal(procedure.active(split), true);
+  E.tick(split, 1);
+  assert.equal(procedure.active(split), false);
+  E.tick(split, 5);
+  assert.equal(patient.procedures.peIntervention[0].t, dueAt, '术中风险结算发生在取栓到点时');
+  assert.deepEqual(patient.procedures.peIntervention, split.procedures.peIntervention);
+  assert.deepEqual(patient.vascularAccess, split.vascularAccess);
+  assert.equal(patient.cost, split.cost);
+  assert.equal(patient.clot, split.clot);
+  assert.equal(patient.t, split.t);
+}
 
 restored.t = E.orderTest(restored, 'cthead');
 E.pollTests(restored);

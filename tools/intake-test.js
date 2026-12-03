@@ -346,7 +346,11 @@ for (const seed of [42, 43]) {
   assert.deepEqual(restarted.cas.cases, S.cas.cases);
   assert.deepEqual([restarted.t, restarted.seed, restarted.intake.difficulty, restarted.running, restarted.death], [0, seed, 7, true, null]);
   assert.deepEqual([restarted.given.length, restarted.log.length, restarted.intake.known.length], [0, 0, 0]);
+  for (const code of [admissionCode, wrapped, admissionCode.slice(0, -2) + '\n' + admissionCode.slice(-2)]) {
+    assert.deepEqual(SHARE.parse('Case to review:\n' + code + '\nPlease review.'), SHARE.parse(admissionCode));
+  }
   assert.match(SHARE.parse(admissionCode.slice(0, -1)).err, /截断/);
+  assert.match(SHARE.parse(admissionCode.slice(0, -1) + ' Thanks').err, /截断/);
   assert.match(SHARE.parse('HX2-').err, /不完整/);
 }
 {

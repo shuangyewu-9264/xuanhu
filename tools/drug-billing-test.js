@@ -403,6 +403,39 @@ const earnedNoPressor = S => {
 };
 
 {
+  ACHIEVEMENTS.reset();
+  const S = bed();
+  for (const id of ['aspirin', 'clopidogrel', 'atenolol', 'metoprolol', 'amoxicillin', 'water']) E.give(S, id);
+  S.log = [];
+  S.bedCost = 301;
+  S.discharged = true;
+  S._wardRecordId = 'first-ward-case';
+  const first = ACHIEVEMENTS.evaluate(S);
+  assert.ok(!first.includes('frugal') && !first.includes('polypharm'), '床位费计入总费用，饮水不计入用药种数');
+  E.give(S, 'labetalol');
+  S._wardRecordId = 'second-ward-case';
+  S.bedCost = 0;
+  S.cost = 300;
+  S.log = [];
+  const second = ACHIEVEMENTS.evaluate(S);
+  assert.ok(second.includes('frugal') && second.includes('polypharm'), '完整医嘱和结算总额用于成就判定');
+  assert.deepEqual(ACHIEVEMENTS.evaluate({ ...S }), [], '重载同一结局不会多记一次连胜');
+  assert.ok(!ACHIEVEMENTS.unlocked().has('streak3'));
+  ACHIEVEMENTS.reset();
+}
+
+for (const repeatMorphine of [false, true]) {
+  ACHIEVEMENTS.reset();
+  const S = bed(70, E.CASES.opioid);
+  assert.deepEqual(S.given.map(order => [order.id, order.d, order.t, order.cost]), [['morphine', 12, 0, 0]]);
+  if (repeatMorphine) E.give(S, 'morphine', 12);
+  for (const id of ['aspirin', 'clopidogrel', 'atenolol', 'metoprolol', 'amoxicillin']) E.give(S, id);
+  S.log = [];
+  E.endCase(S, 'discharge');
+  assert.equal(ACHIEVEMENTS.evaluate(S).includes('polypharm'), repeatMorphine);
+}
+
+{
   const scenario = E.CASES.sepsis;
   const untreated = bed(70, scenario);
   E.give(untreated, 'ceftriaxone');

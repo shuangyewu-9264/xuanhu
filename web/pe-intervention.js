@@ -6,6 +6,7 @@ const name = '肺动脉导管取栓';
 const cost = 22000;
 const duration = 20 * 60;
 const baseRisk = 0.07;
+const significantClotLoad = 0.25;
 const repeatClotLoad = 0.50;
 const lysisReassessmentDelay = 15 * 60;
 
@@ -45,14 +46,19 @@ function start(S) {
   if (!report?.rows?.some(row => row.label === '肺动脉' && row.flag === '异常')) {
     return { ok: false, reason: '会诊尚缺本床肺动脉造影阳性报告，请复核检查。' };
   }
-  if (!(S.clot > 0.25)) return { ok: false, reason: '介入会诊未发现仍需取栓的明显血栓负荷。' };
+  if (!(S.clot > significantClotLoad)) return { ok: false, reason: '介入会诊未发现仍需取栓的明显血栓负荷。' };
   const bleeding = Object.values(S.bleedingSites || {}).some(rate => rate > 0) || S.hematoma > 0.12;
   const previousSuccessAt = lastSuccessfulCompletion(S);
+  const reportedClot = report.values?.pulmonaryClotBurden;
+  if (previousSuccessAt == null && Number.isFinite(reportedClot) && reportedClot <= significantClotLoad) {
+    return { ok: false, reason: '近期造影仅记录较小血栓负荷，请复查 CT 肺动脉造影后再会诊。' };
+  }
   const E = root.LIFE;
   const { running, timed } = E.activeCirculationSupport(S);
-  const unstable = S.map < 65 || E.advancedDevice(S, 'vaEcmo').active || running.length > 0 || timed.length > 0;
+  const unstable = S.map < 65 || running.length > 0 || timed.length > 0 ||
+    E.advancedDevice(S, 'vaEcmo').active || E.advancedDevice(S, 'iabp').synchronized;
   if (previousSuccessAt != null) {
-    if (!(report.sampledAt > previousSuccessAt && report.values?.pulmonaryClotBurden >= repeatClotLoad)) {
+    if (!(report.sampledAt > previousSuccessAt && reportedClot >= repeatClotLoad)) {
       return { ok: false, reason: '再次介入需复查 CT 肺动脉造影，确认术后出现明显血栓负荷。' };
     }
     if (!(unstable && (bleeding || S.cranied || reassessedAfterLysis(S, report, previousSuccessAt)))) {

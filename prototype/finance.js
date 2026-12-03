@@ -68,21 +68,26 @@ function chargeDevice(patient, amount, coverage, phase) {
   recordCoverage(patient, coverage, amount);
 }
 
+function roundFen(amountInFen) {
+  // 按分结算前，消除分次计费及医保比例乘法产生的浮点尾差。
+  return Math.round(Math.round(amountInFen * 10000) / 10000);
+}
+
 function costSummary(patient, additionalCost = 0, additionalCoverage) {
   const { cost = 0, bedCost = 0, coverageCost } = patient;
   const exploration = patient.cas?.exploration;
   const ins = exploration ? null : patient.ins;
   const total = cost + (exploration ? 0 : bedCost) + additionalCost;
-  const totalFen = Math.round(total * 100);
+  const totalFen = roundFen(total * 100);
   const selfPayOnly = (coverageCost?.selfPay || 0) + (additionalCoverage === 'selfPay' ? additionalCost : 0);
   const partial = (coverageCost?.partial || 0) + (additionalCoverage === 'partial' ? additionalCost : 0);
   const partialUpfront = partial * PARTIAL_SELF_PAY;
   // 先算出未经取整的医保基数，避免全自费项目的零星分差改变报销额。
-  const eligibleFen = Math.round(Math.max(0, total - selfPayOnly - partialUpfront) * 100);
+  const eligibleFen = roundFen(Math.max(0, total - selfPayOnly - partialUpfront) * 100);
   const excludedFen = totalFen - eligibleFen;
-  const partialUpfrontFen = selfPayOnly > 0 ? Math.min(excludedFen, Math.round(partialUpfront * 100)) : excludedFen;
+  const partialUpfrontFen = selfPayOnly > 0 ? Math.min(excludedFen, roundFen(partialUpfront * 100)) : excludedFen;
   const selfPayOnlyFen = excludedFen - partialUpfrontFen;
-  const reimbFen = ins ? Math.round(Math.min(ins.cap * 100, Math.max(0, eligibleFen - ins.ded * 100) * ins.rate)) : 0;
+  const reimbFen = ins ? roundFen(Math.min(ins.cap * 100, Math.max(0, eligibleFen - ins.ded * 100) * ins.rate)) : 0;
   return {
     total: totalFen / 100, reimb: reimbFen / 100, selfPay: exploration ? null : (totalFen - reimbFen) / 100, cap: exploration ? null : ins?.oopCap || 0,
     selfPayOnly: selfPayOnlyFen / 100, partialUpfront: partialUpfrontFen / 100, eligible: eligibleFen / 100,

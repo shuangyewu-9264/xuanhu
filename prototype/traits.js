@@ -6,6 +6,9 @@
 (function (root) {
 'use strict';
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const QT_RISK_DRUGS = new Set([
+  'amiodarone', 'haloperidol', 'clozapine', 'levofloxacin', 'fluconazole', 'voriconazole', 'ondansetron',
+]);
 
 const TRAITS = [
   {
@@ -24,24 +27,16 @@ const TRAITS = [
     id: 'long_qt', n: '长 QT 综合征', short: '长 QT',
     desc: 'QT 间期延长，使用延长 QT 的药物易诱发尖端扭转型室速',
     init: {},
-    onDrug(S, sub, dose) {
-      if (!['胺碘酮', '氟哌啶醇', '氯扎平', '左氧氟沙星', '氟康唑', '伏立康唑', '昂丹司琼'].includes(sub.n)) return null;
-      S.qtRisk = (S.qtRisk || 0) + 1;
-      S.log.push([E_fmt(S.t), `长 QT 体质：${sub.n} 增加了致心律失常风险`, 'warn']);
-      if (S.qtRisk >= 2) root.LIFE.triggerVf(S, '尖端扭转型室速！立即除颤');
+    onDrug(S, sub) {
+      if (!QT_RISK_DRUGS.has(sub.id)) return null;
+      S.log.push([E_fmt(S.t), `长 QT 体质：${sub.n} 用药期间需留意心律变化`, 'warn', S.t]);
       return 'qt';
     },
   },
   {
     id: 'asthma_hx', n: '哮喘史', short: '哮喘史',
-    desc: '既往哮喘，非选择性 β 阻滞剂可诱发支气管痉挛',
+    desc: '既往哮喘，β 阻滞剂起效时可能出现支气管痉挛，非选择性药物影响更明显',
     init: { spo2: -2 },
-    onDrug(S, sub, dose) {
-      if (!['普萘洛尔', '拉贝洛尔', '美托洛尔', '阿替洛尔'].includes(sub.n)) return null;
-      S.bronchospasm = clamp((S.bronchospasm || 0) + 1, 0, 1);
-      S.log.push([E_fmt(S.t), `哮喘史：${sub.n} 诱发支气管痉挛`, 'bad']);
-      return 'bronchospasm';
-    },
   },
   {
     id: 'ckd', n: '慢性肾病 3 期', short: 'CKD',
@@ -133,10 +128,26 @@ function applyInit(S, traits, legacy = false) {
 
 function byId(id) { return TRAITS.find(t => t.id === id); }
 
+function updateQtExposure(S) {
+  const longQt = S.traits?.some(trait => trait.id === 'long_qt');
+  if (!longQt && S.qtRisk == null) return;
+  let exposure = 0;
+  if (longQt) {
+    for (const order of S.pk || []) {
+      if (!QT_RISK_DRUGS.has(order.id)) continue;
+      const activity = root.LIFE.drugOrderActivity(order, S.t);
+      if (Number.isFinite(activity) && activity > 0) exposure += activity;
+    }
+  }
+  S.qtRisk = Math.min(2, exposure);
+}
+
 /* JSON 存档只保留数据，恢复体质的给药钩子并核对当前患者资料。 */
 function restore(S) {
   const traits = (S.traits || []).map(t => byId(t.id) || t);
   setTraits(S, forPatient(traits, S.patient, S.cas?.comorbidities));
+  // 旧档保存的是给药次数，按当前仍在体内的药效重算。
+  updateQtExposure(S);
 }
 
 /* 给药时的体质检查 */
@@ -156,15 +167,33 @@ function onDrug(S, sub, dose) {
 
 /* 每帧：体质带来的持续后果 */
 function tick(S, dtMin) {
+  updateQtExposure(S);
   /* 过敏性休克：血管扩张 + 气道痉挛，肾上腺素可逆转 */
   if (S.anaphyl > 0) {
     const epi = root.LIFE?.drugActivity(S, 'epi', 20) || 0;
     S.anaphyl = clamp(S.anaphyl + (0.002 - 0.16 * epi) * dtMin, 0, 1);
   }
-  if (S.bronchospasm > 0) {
-    const beta = Math.max(root.LIFE?.drugActivity(S, 'salbutamol', 60) || 0,
-      root.LIFE?.drugActivity(S, 'epi', 60) || 0, root.LIFE?.drugActivity(S, 'salmeterol', 60) || 0);
-    S.bronchospasm = Math.max(0, S.bronchospasm - (0.002 + 0.018 * beta) * dtMin);
+  const previousSpasm = S.bronchospasm || 0;
+  const reactiveAirway = S.traits?.some(t => t.id === 'asthma_hx');
+  if (previousSpasm > 0 || (reactiveAirway && (S.pk?.length || S.pumps?.esmolol))) {
+    const E = root.LIFE;
+    // 游戏内的相对气道效应与消退半时；各药起效和停泵后的余效沿用原有药代。
+    let blockade = 0;
+    if (reactiveAirway) {
+      blockade = 0.2 * E.pumpEffect(S, 'esmolol');
+      for (const order of S.pk || []) {
+        if (order.id === 'labetalol' || order.id === 'propranolol') blockade += E.drugOrderActivity(order, S.t);
+        if (order.id === 'metoprolol' || order.id === 'atenolol') blockade += 0.2 * E.drugOrderActivity(order, S.t);
+      }
+    }
+    const relief = Math.max(E.drugActivity(S, 'salbutamol'), E.drugActivity(S, 'epi'), E.drugActivity(S, 'salmeterol'));
+    const target = clamp(blockade, 0, 1) * (1 - 0.6 * relief);
+    const residual = previousSpasm * Math.exp(-Math.LN2 * dtMin * (1 + 2 * relief) / 15);
+    S.bronchospasm = Math.max(target, residual);
+    if (S.bronchospasm < 0.0001) S.bronchospasm = 0;
+    if (previousSpasm <= 0.25 && S.bronchospasm > 0.25) {
+      S.log.push([E_fmt(S.t), '哮喘史：β 阻滞剂起效后出现支气管痉挛', 'warn', S.t]);
+    }
   }
   if (S.hemolysis > 0) {
     /* 溶血丢的是红细胞质量（v0.3：hb 是 rbcMass/vol 的导出量，不再直接写 hb） */

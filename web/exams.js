@@ -54,6 +54,8 @@ const TESTS = {
   penicillin_skin: { group: 'targeted', medicationOnly: true, name: '青霉素皮试', min: 20, cost: 10,
     fields: ['penicillinSkinPositive'], canOrder: S => !S.tests?.penicillin_skin && !penicillinSkinTestBlocker(S), unavailable: penicillinSkinTestBlocker },
   glucose: { group: 'urgent', name: '指尖血糖', min: 1, cost: 10, fields: ['glu'], desc: '快速筛查血糖异常，可复测变化。' },
+  poct_ica: { group: 'urgent', name: '床旁离子钙', min: 3, cost: 65, fields: ['ca'],
+    aliases: ['游离钙', 'iCa', '血钙', '钙离子'], desc: '全血快速测定游离钙。输血、血浆置换或出现手足痉挛时可复查。' },
   ketones: { group: 'urgent', name: '床旁血酮', min: 3, cost: 30, fields: ['ketoneBurden'], desc: '记录模拟的定性血酮结果，结合血糖、血气与渗透压鉴别。' },
   ecg: { group: 'urgent', reportKind: 'ecg', name: '12 导联心电图', min: 5, cost: 40,
     fields: ['ischemicStDepression', 'acuteStElevation', 'inferiorStElevation', 'ventricularEctopy'], desc: '记录节律、传导、QT 间期和 ST–T 改变。' },
@@ -68,7 +70,8 @@ const TESTS = {
   digoxin_level: { group: 'targeted', name: '游离地高辛浓度', min: 20, cost: 160, fields: ['digoxinLevel'], desc: '针对地高辛暴露，有助于解释缓慢心律、传导异常与高钾。' },
   methotrexate_level: { group: 'targeted', name: '甲氨蝶呤浓度（色谱）', min: 25, cost: 230, fields: ['mtxLevel'], desc: '结合输注至采样的间隔与肌酐评估延迟清除，可在酶解救援后复查。' },
   troponin: { group: 'targeted', name: '高敏肌钙蛋白 I', min: 30, cost: 170, fields: ['troponin'], desc: '评估心肌损伤，可复查采样比较变化。' },
-  coox: { group: 'targeted', name: '血液共氧测定', min: 10, cost: 150, fields: ['cohb'], desc: '测碳氧血红蛋白，辅助评估一氧化碳暴露。' },
+  coox: { group: 'targeted', name: '血液共氧测定', min: 10, cost: 150, fields: ['cohb'],
+    aliases: ['COHb', '碳氧血红蛋白', '一氧化碳', 'CO-oximetry'], desc: '采静脉血测碳氧血红蛋白，辅助评估一氧化碳暴露。' },
   cholinesterase: { group: 'targeted', name: '胆碱酯酶活性', min: 30, cost: 110, fields: ['ache'], desc: '评估胆碱酯酶受抑程度。' },
   apap: { group: 'targeted', name: '对乙酰氨基酚暴露筛查', min: 30, cost: 110, fields: [], desc: '查看模拟的暴露证据，结合肝损伤与凝血结果解读。' },
   thyroid: { group: 'targeted', name: '甲状腺功能', min: 45, cost: 145, fields: [], desc: '以模拟定性结果比较促甲状腺激素与游离甲状腺素。' },
@@ -114,6 +117,21 @@ const internalFluid = (S, site) => activeBleed(S, site) || recentHemostasis(S, s
 const cholinergic = S => (1 - (S.acheActivity ?? 1)) * (1 - (S.muscarinicBlock ?? 0));
 const rounded = (n, digits = 0) => Number(n.toFixed(digits));
 
+function airwayFindings(S) {
+  const burn = withTag(S, 'burn');
+  const upper = burn ? S.burnAirwayResistance ?? S.airwayResistance ?? 0 : 0;
+  const lower = S.asthmaResistance ?? (burn && !withTag(S, 'asthma') ? 0 : S.airwayResistance ?? 0);
+  return { upper, lower: Math.max(lower, S.bronchospasm || 0) };
+}
+
+function pupilFindings(S) {
+  const opioid = !(S.naloxoneUntil > S.t) && Math.max(S.opioidDepress || 0, (S._opioidTone || 0) / 4) >= 0.45;
+  return {
+    miosis: opioid || cholinergic(S) >= 0.4,
+    leftDilated: S.hematoma > 0.25 && S.icp >= 0.6,
+  };
+}
+
 function bedside(S, type, E) {
   const values = {};
   let rows;
@@ -132,18 +150,15 @@ function bedside(S, type, E) {
       break;
     }
     case 'pupils': {
-      const antagonist = S.naloxoneUntil > S.t;
-      const opioid = !antagonist && Math.max(S.opioidDepress || 0, (S._opioidTone || 0) / 4) >= 0.45;
-      const miosis = opioid || cholinergic(S) >= 0.4;
-      const brainCompression = S.hematoma > 0.25 && S.icp >= 0.6;
-      values.anisocoria = brainCompression ? 1 : 0;
+      const { miosis, leftDilated } = pupilFindings(S);
+      values.anisocoria = Number(leftDilated);
       const baseline = miosis ? '明显缩小' : '大小未见明显异常';
-      rows = [row('左侧瞳孔', brainCompression ? '散大，对光反应迟钝' : baseline, (brainCompression || miosis) && '异常'),
+      rows = [row('左侧瞳孔', leftDilated ? '散大，对光反应迟钝' : baseline, (leftDilated || miosis) && '异常'),
         row('右侧瞳孔', baseline, miosis && '异常')];
       break;
     }
     case 'airway': {
-      const obstruction = withTag(S, 'burn') && (S.burnAirwayResistance ?? S.airwayResistance) >= 0.45;
+      const obstruction = airwayFindings(S).upper >= 0.45;
       const rate = rounded(S.rr);
       values.rr = rate;
       rows = [
@@ -166,15 +181,18 @@ function bedside(S, type, E) {
     }
     case 'circulation': {
       const { sys, dia, map } = E.bp(S);
-      const perfused = E.hasPulse(S);
-      if (perfused) Object.assign(values, { hr: rounded(S.hr), sys, dia, map });
+      const pulsatile = E.hasPulse(S);
+      const lowPerfusion = pulsatile ? map < 65 : E.arrestPerfusionInadequate(S);
+      const refill = lowPerfusion ? (pulsatile ? '再充盈延迟，脉搏弱' : '明显受损')
+        : (pulsatile ? '再充盈无明显延迟' : '当前支持下再充盈无明显延迟');
+      if (pulsatile) Object.assign(values, { hr: rounded(S.hr), sys, dia, map });
       rows = [
-        row('脉搏', perfused ? `${values.hr} 次/分${S.rhythm === 'af' ? '，节律不齐' : ''}` : '未触及有效脉搏', !perfused && '异常'),
-        row('血压', perfused ? `${sys}/${dia} mmHg` : '无可用的脉搏血压', (!perfused || sys < 90) && '异常'),
-        row('末梢灌注', !perfused ? '明显受损' : map < 65 ? '再充盈延迟，脉搏弱' : '再充盈无明显延迟', (!perfused || map < 65) && '异常'),
+        row('脉搏', pulsatile ? `${values.hr} 次/分${S.rhythm === 'af' ? '，节律不齐' : ''}` : '未触及有效脉搏', !pulsatile && '异常'),
+        row('血压', pulsatile ? `${sys}/${dia} mmHg` : '无可用的脉搏血压', (!pulsatile || sys < 90) && '异常'),
+        row('末梢灌注', refill, lowPerfusion && '异常'),
         row('颈静脉', S.tamponade >= 0.35 || S.tensionPTX >= 0.65 || S.rvInfarct >= 0.35 || (S.cvp >= 10 && S.vol >= 4)
           ? '可见充盈' : '未见明显怒张'),
-        row('心音', S.tamponade >= 0.35 ? '心音低弱' : perfused ? '心音可闻' : '无有效心搏音'),
+        row('心音', S.tamponade >= 0.35 ? '心音低弱' : pulsatile ? '心音可闻' : '无有效心搏音'),
       ];
       const tone = E.vascularTone?.(S);
       if (tone) {
@@ -380,7 +398,7 @@ function ecgRows(sample, type) {
   const qtShift = ECG.qtShift(sample.ca, sample.longQt);
   const qtFinding = qtShift >= 0.03 ? (sample.longQt ? '延长' : '延长，以 ST 段延长为主') : qtShift <= -0.03 ? '缩短，以 ST 段缩短为主' : null;
   if (Number.isFinite(sample.qrsWide) && Number.isFinite(sample.stemi) && Number.isFinite(sample.tca)) {
-    const wide = Math.max(sample.qrsWide, sample.tca, sample.paced ? 0.9 : 0, (sample.k - 6.2) / 2.6);
+    const wide = ECG.qrsWidening(sample);
     const waves = [];
     if (sample.inferiorStElevation) waves.push('II、III、aVF 导联 ST 段抬高，III 高于 II，I、aVL 导联镜像压低');
     else if (sample.acuteStElevation || (sample.acuteStElevation == null && canReadStSegment(sample) && sample.stemi >= 0.18)) {
@@ -408,6 +426,11 @@ function advanceTroponin(S, minutes) {
   S.troponin = Math.max(4, (baseline - 4) * Math.exp(-minutes / 720) + release * minutes + 4);
 }
 
+function troponinReading(S) {
+  const ischemia = S.reperfused ? 0.18 : Math.max(S.stemi || 0, S.coronaryIschemia || 0);
+  return rounded(S.troponin ?? (4 + ischemia * 18));
+}
+
 function targetedSample(S, type, sample, E) {
   if (type === 'coag' || type === 'liver') {
     sample.coag = rounded(E.coagulation(S), 2);
@@ -421,11 +444,19 @@ function targetedSample(S, type, sample, E) {
         row('用药提示', positive ? '应避用青霉素类并评估替代药物。' : '仍需核对过敏史并观察给药反应。')];
     }
     case 'troponin':
-      sample.troponin = rounded(S.troponin ?? (4 + (S.reperfused ? 0.18 : Math.max(S.stemi || 0, S.coronaryIschemia || 0)) * 18));
+      sample.troponin = troponinReading(S);
       return labRows(type, sample);
-    case 'coox':
+    case 'coox': {
       sample.cohb = Number.isFinite(S.coHb) ? rounded(S.coHb * 100, 1) : null;
-      return labRows(type, sample);
+      const result = valueRow('cohb', sample.cohb);
+      if (sample.cohb > 9) result.flag = '偏高';
+      else if (sample.cohb >= 2) result.flag = '需结合吸烟史';
+      const rows = [row('标本与方法', '静脉全血 · 多波长共氧测定'), result];
+      if (Number.isFinite(sample.fio2)) rows.push(row('采样时 FiO₂', `${rounded(sample.fio2 * 100)}%`));
+      rows.push(row('判读参考', '不吸烟者 COHb ≥2%、吸烟者 >9% 提示一氧化碳暴露。'),
+        row('解读提示', '结合症状、吸氧史和脱离暴露至采血的间隔判断。吸氧或延迟采血可使 COHb 降低，普通指夹血氧可显示正常。'));
+      return rows;
+    }
     case 'coag': {
       const fibrinogen = S.fibrinogen ?? 2.6;
       const antiXa = E.heparinActivity(S) * 1.4;
@@ -626,7 +657,8 @@ function ketoneGrade(burden) {
   return burden >= 0.55 ? '明显升高' : burden >= 0.15 ? '轻度升高' : '未见明显升高';
 }
 
-const API = { EXAM_GROUPS, TEST_GROUPS, EXAMS, TESTS, bedside, valueRow, labRows, ecgSample, ecgRows, targetedSample, imagingRows, advanceTroponin, ketoneGrade, pulmonaryCongestionGrade };
+const API = { EXAM_GROUPS, TEST_GROUPS, EXAMS, TESTS, bedside, valueRow, labRows, ecgSample, ecgRows, targetedSample, imagingRows,
+  advanceTroponin, troponinReading, pupilFindings, airwayFindings, ketoneGrade, pulmonaryCongestionGrade };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.LIFE_EXAMS = API;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

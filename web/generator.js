@@ -127,10 +127,17 @@ function caseMeasureReasons(primary, S) {
 }
 
 const CASE_MEASURES = {
-  cr: (S, max) => S.cr > max && { label: '肌酐', value: `${Math.round(S.cr)} µmol/L`, target: `≤${max} µmol/L` },
+  cr(S, max) {
+    if (!(S.cr > max)) return;
+    const rounded = Math.round(S.cr);
+    const value = rounded === max ? `略高于 ${rounded}` : rounded;
+    return { label: '肌酐', value: `${value} µmol/L`, target: `≤${max} µmol/L` };
+  },
   coag: (S, min) => {
     const value = root.LIFE?.coagulation(S) ?? S.coag ?? 1;
-    return value < min && { label: '凝血功能', value: value.toFixed(2), target: `≥${min.toFixed(2)}` };
+    if (!(value < min)) return;
+    const rounded = value.toFixed(2);
+    return { label: '凝血功能', value: Number(rounded) === min ? `略低于 ${rounded}` : rounded, target: `≥${min.toFixed(2)}` };
   },
   vol(S, min, primary) {
     if (!(S.vol < min)) return;
@@ -139,7 +146,13 @@ const CASE_MEASURES = {
     const value = touchesGoal ? `略低于 ${rounded} L` : `${rounded} L`;
     return { label: '有效循环血量', value, target: `≥${min.toFixed(2)} L` };
   },
-  uo: (S, min) => S.uo < min && { label: '尿量', value: `${Math.round(S.uo * 60 * 100) / 100} mL/h`, target: `≥${min * 60} mL/h` },
+  uo(S, min) {
+    if (!(S.uo < min)) return;
+    const target = min * 60;
+    const rounded = Math.round(S.uo * 60 * 100) / 100;
+    const value = rounded === target ? `略低于 ${rounded}` : rounded;
+    return { label: '尿量', value: `${value} mL/h`, target: `≥${target} mL/h` };
+  },
   urinePerKg(S, min) {
     const rate = S.uo * 60 / (S.weight || 70);
     return rate <= min && { label: '尿量', value: `${rate.toFixed(2)} mL/kg/h`, target: `>${min} mL/kg/h` };
@@ -476,7 +489,7 @@ const MODULES = [
       [null, '院前交接', '转运时可见分泌物增多、双侧瞳孔明显缩小。'],
     ],
     goal:['心率 ≥60','血氧 ≥94%','毒蕈碱样症状缓解'], minDischargeHR:60,
-    check:S=>[ (1-(S.acheActivity==null?1:S.acheActivity))>0.25 ? '胆碱酯酶仍被抑制、分泌物多' : null ].filter(Boolean),
+    check:S=>[ (1-(S.acheActivity==null?1:S.acheActivity))>0.25 ? '胆碱酯酶活性仍低，需继续复查' : null ].filter(Boolean),
     hint:'阿托品对抗毒蕈碱样症状，碘解磷定复活胆碱酯酶。先给氧再解毒。',
     advance(S, dtMin, E) {
       const pra = E.drugActivity(S, 'pralidoxime');
@@ -736,9 +749,9 @@ const MODULES = [
       [null, '现场人员转述', '在通风不良的房间使用燃气热水器。', 'medications'],
       [null, '现场人员转述', '离开现场前，患者反应变慢。'],
     ],
-    goal:['意识恢复','血氧饱和度与氧输送改善'],
+    goal:['意识和氧输送改善','复查血液共氧测定，本例出院目标 COHb ≤10%'],
     check:(S, issue = dischargeReason)=> S.coHb > 0.10 ?
-      [issue(`碳氧血红蛋白 ${Math.round(S.coHb*100)}%`, S.coHb > 0.15)] : [],
+      [issue(`碳氧血红蛋白 ${S.coHb < 0.1005 ? '略高于 10' : (S.coHb * 100).toFixed(1)}%，本例出院目标 ≤10%`, S.coHb > 0.15)] : [],
     hint:'脉搏血氧仪会骗人——SpO₂ 看着正常，但携氧的血红蛋白被一氧化碳占住了。高流量氧是解药。',
   },
 
@@ -1045,12 +1058,14 @@ const MODULES = [
     history:[[2880, '病史回顾', '开始头痛、视物模糊，伴双下肢水肿。']],
     goal:['血压下降','头痛缓解','尿量 ≥ 30 mL/h'],
     measures: { coag: 0.65 },
-    ...observeAfter(S => S.delivered ? (S.deliveryAt ?? 0) : null, 900, '产后观察未满 15 分钟', (S, issue = dischargeReason) => [
+    ...observeAfter(S => S.delivered ? Math.max(S.deliveryAt ?? 0, S.lastEclampticSeizureAt ?? 0) : null,
+      900, '产后观察未满 15 分钟', (S, issue = dischargeReason) => [
       !S.delivered ? issue('重度子痫前期的产科病因尚未解除') : null,
+      S.eclampticSeizure > 0.15 ? issue('仍有子痫相关抽搐，需继续床旁观察') : null,
       (S.map ?? 100) > 118 ? `平均动脉压 ${Math.round(S.map)}` : null,
       (S.plt || 200) < 100 ? `血小板 ${Math.round(S.plt)}` : null,
     ].filter(Boolean)),
-    hint:'重度子痫前期：解痉（硫酸镁）比降压更优先，血压别降太猛——胎盘灌注会掉。根治只有终止妊娠。',
+    hint:'重度子痫前期需用硫酸镁预防抽搐，同时处理严重高血压并联系产科。分娩后继续监测血压、呼吸和抽搐。',
     advance(S, dtMin){
       /* 病因在胎盘：不终止妊娠，血管痉挛与血小板消耗都只会加重。
          注意：不能直接写 S.svr —— 引擎每拍会用 toneTarget 覆盖它，
@@ -1064,7 +1079,7 @@ const MODULES = [
       /* 旧种子在第一拍病程推进时才载入此驱动。 */
       if (S.genVersion < 3 && S.svrDrive === 0) S.svrDrive = PREECLAMPSIA_SVR_DRIVE;
       S.svrDrive = Math.min(16, (S.svrDrive ?? PREECLAMPSIA_SVR_DRIVE) + 0.012 * dtMin);
-      if ((S.map ?? 100) > 125) S.insult.icp += 0.10 * dtMin;   // 高血压脑病 → 脑水肿 → 子痫
+      if ((S.map ?? 100) > 125) S.insult.icp += 0.10 * dtMin;   // 持续高血压增加脑损伤风险。
       S.plt = Math.max(20, (S.plt || 78) - 0.06 * dtMin);
       S.coag = Math.max(0.35, (S.coag || 0.82) - 0.0004 * dtMin);
     },

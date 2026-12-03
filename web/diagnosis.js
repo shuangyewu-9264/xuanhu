@@ -355,7 +355,7 @@ const RULES = [
       const k = c.s.k;
       if (k < 5.5) return null;
       let sc = k >= 7 ? 0.95 : k >= 6.5 ? 0.88 : k >= 6 ? 0.74 : 0.60;
-      const ev = [`血钾 ${k} mmol/L（> 5.5）`];
+      const ev = [`血钾 ${k} mmol/L（≥ 5.5）`];
       if (k >= 6.5) ev.push('心电图（推演）：T 波高尖、QRS 增宽');
       if (c.s.ph < 7.30) { sc += 0.03; ev.push(`pH ${c.s.ph}，酸中毒促进钾向细胞外转移`); }
       if (c.s.cr > 200 || c.s.uo < 0.5) {
@@ -422,7 +422,7 @@ const RULES = [
       const ab = c.ab;
       if (!ab || ab.ma < 0.35) return null;
       const sc = clamp(0.40 + 0.42 * ab.ma, 0, 0.82);
-      const ev = [`pH ${c.s.ph}（< 7.35）`, `HCO₃⁻ ${c.s.hco3} mmol/L（< 22）`];
+      const ev = [`pH ${c.s.ph}`, `HCO₃⁻ ${c.s.hco3} mmol/L`];
       if (ab.ag > 16) ev.push(`阴离子间隙 ${ab.ag} mmol/L（> 16）`);
       if (c.s.lac > 2) ev.push(`乳酸 ${c.s.lac} mmol/L，提示组织低灌注或代谢紊乱`);
       return { score: sc, evidence: ev.slice(0, 5) };
@@ -437,8 +437,7 @@ const RULES = [
       if (!ab || ab.mk < 0.35) return null;
       return {
         score: clamp(0.40 + 0.40 * ab.mk, 0, 0.80),
-        evidence: [`pH ${c.s.ph}（> 7.45）`, `HCO₃⁻ ${c.s.hco3} mmol/L（> 26）`,
-                   `PaCO₂ ${c.s.paco2} mmHg（代偿性升高）`],
+        evidence: [`pH ${c.s.ph}`, `HCO₃⁻ ${c.s.hco3} mmol/L`, `PaCO₂ ${c.s.paco2} mmHg`],
       };
     },
   },
@@ -451,7 +450,7 @@ const RULES = [
       if (!ab || ab.ra < 0.35) return null;
       return {
         score: clamp(0.40 + 0.42 * ab.ra, 0, 0.85),
-        evidence: [`PaCO₂ ${c.s.paco2} mmHg（> 45）`, `pH ${c.s.ph}（< 7.35）`,
+        evidence: [`PaCO₂ ${c.s.paco2} mmHg`, `pH ${c.s.ph}`,
                    `呼吸 ${c.s.rr} 次/分，${spo2Evidence(c.s)}`],
       };
     },
@@ -465,7 +464,7 @@ const RULES = [
       if (!ab || ab.rk < 0.35) return null;
       return {
         score: clamp(0.38 + 0.40 * ab.rk, 0, 0.80),
-        evidence: [`PaCO₂ ${c.s.paco2} mmHg（< 35）`, `pH ${c.s.ph}（> 7.45）`,
+        evidence: [`PaCO₂ ${c.s.paco2} mmHg`, `pH ${c.s.ph}`,
                    `呼吸 ${c.s.rr} 次/分`],
       };
     },
@@ -529,6 +528,7 @@ const RULES = [
     test(c) {
       const s = c.s;
       const inf = c.flag('infection');
+      if (inf === 0) return null;
       const fever = s.temp >= 38.3;
       const hypoperf = s.sys < 95 || s.lac > 2.5;
       const tachy = s.hr > 100;
@@ -705,6 +705,20 @@ const RULES = [
   },
 
   /* ===== 中毒 / 内分泌 ===== */
+  {
+    id: 'co', name: '一氧化碳中毒', priority: 89,
+    tags: ['co', 'tox', 'dysoxia'],
+    diff: ['烟雾吸入伴其他中毒', '低氧性损伤', '急性冠脉综合征'],
+    test(c) {
+      // 与本模拟的 COHb 恢复门槛一致。脉搏血氧读数不参与判定。
+      const coHb = c.flag('coHb');
+      if (!(coHb > 0.10)) return null;
+      return {
+        score: clamp(0.75 + coHb * 0.30, 0.78, 0.94),
+        evidence: [`模拟碳氧血红蛋白 ${Math.round(coHb * 100)}%`, `意识 GCS ${c.s.gcs}`],
+      };
+    },
+  },
   {
     id: 'opioidOD', name: '阿片类药物过量', priority: 91,
     tags: ['opioid', 'tox', 'respDepression'],

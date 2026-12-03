@@ -24,9 +24,10 @@ const GROUPS = [
     series: [{ k: 'do2', label: 'DO₂', c: '#c0392b' }] },
 ];
 
-function fmtTime(sec) {
+function fmtTime(sec, showSeconds) {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
-  return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+  const minutes = String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+  return showSeconds ? minutes + ':' + String(Math.floor(sec % 60)).padStart(2, '0') : minutes;
 }
 
 function render(canvas, history, groupId) {
@@ -41,38 +42,34 @@ function render(canvas, history, groupId) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
 
-  const data = (history || []).filter(p => isFinite(p.t));
+  const data = (history || []).filter(p => Number.isFinite(p?.t));
   const PAD = { l: 40, r: 30, t: 22, b: 22 };
   const w = Math.max(10, W - PAD.l - PAD.r);
   const h = Math.max(10, H - PAD.t - PAD.b);
 
-  if (!data.length) {
+  /* y 范围：单轴分组共用刻度；dual 分组每条曲线各自归一化（否则量级小的曲线会被压成直线） */
+  function rangeOf(series) {
+    let lo = Infinity, hi = -Infinity;
+    for (const p of data) for (const { k } of series) {
+      const v = p[k];
+      if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    }
+    if (!Number.isFinite(lo)) return null;
+    if (hi - lo < 1e-6) { hi = lo + 1; lo = lo - 0.5; }
+    const padY = (hi - lo) * 0.12;
+    return { lo: lo - padY, hi: hi + padY };
+  }
+  const scales = g.dual ? g.series.map(series => rangeOf([series])) : null;
+  const shared = g.dual ? null : rangeOf(g.series);
+  const leftScale = shared ?? scales?.[0];
+  if (!leftScale && !scales?.[1]) {
     ctx.fillStyle = '#9a9a9a'; ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
     ctx.fillText('还没有足够数据', W / 2, H / 2);
     return;
   }
 
-  /* y 范围：单轴分组共用刻度；dual 分组每条曲线各自归一化（否则量级小的曲线会被压成直线） */
-  function rangeOf(series) {
-    let lo = Infinity, hi = -Infinity;
-    for (const p of data) {
-      const v = p[series.k];
-      if (typeof v === 'number' && isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
-    }
-    if (!isFinite(lo)) { lo = 0; hi = 1; }
-    if (hi - lo < 1e-6) { hi = lo + 1; lo = lo - 0.5; }
-    const padY = (hi - lo) * 0.12;
-    return { lo: lo - padY, hi: hi + padY };
-  }
-  const scales = g.series.map(sr => (g.dual ? rangeOf(sr) : null));
-  const shared = g.dual ? null : rangeOf({ k: g.series[0].k });
-  if (!g.dual) for (const sr of g.series.slice(1)) {
-    const r = rangeOf(sr);
-    shared.lo = Math.min(shared.lo, r.lo); shared.hi = Math.max(shared.hi, r.hi);
-  }
-
   const t0 = data[0].t, t1 = data[data.length - 1].t;
-  const tx = t => PAD.l + (t1 > t0 ? (t - t0) / (t1 - t0) : 0) * w;
+  const tx = t => PAD.l + (t1 > t0 ? (t - t0) / (t1 - t0) : 0.5) * w;
   const tyFor = (i, v) => {
     const r = g.dual ? scales[i] : shared;
     return PAD.t + h - ((v - r.lo) / (r.hi - r.lo)) * h;
@@ -81,16 +78,17 @@ function render(canvas, history, groupId) {
   /* 网格 + y 轴刻度 */
   ctx.strokeStyle = '#eeeae7'; ctx.lineWidth = 1;
   ctx.font = '10px sans-serif';
-  const base = g.dual ? scales[0] : shared;
   for (let i = 0; i <= 3; i++) {
-    const v = base.lo + (base.hi - base.lo) * i / 3;
-    const y = tyFor(0, v);
+    const y = PAD.t + h - h * i / 3;
     ctx.beginPath(); ctx.moveTo(PAD.l, y); ctx.lineTo(W - PAD.r, y); ctx.stroke();
-    ctx.fillStyle = g.series[0].c; ctx.textAlign = 'right';
-    ctx.fillText((Math.round(v * 10) / 10).toString(), PAD.l - 4, y + 3);
+    if (leftScale) {
+      const v = leftScale.lo + (leftScale.hi - leftScale.lo) * i / 3;
+      ctx.fillStyle = g.dual ? g.series[0].c : '#6b625d'; ctx.textAlign = 'right';
+      ctx.fillText((Math.round(v * 10) / 10).toString(), PAD.l - 4, y + 3);
+    }
   }
   /* 双轴：第二条曲线自己的刻度画在右侧 */
-  if (g.dual && scales[1]) {
+  if (scales?.[1]) {
     const r2 = scales[1];
     ctx.fillStyle = g.series[1].c; ctx.textAlign = 'left';
     for (let i = 0; i <= 3; i++) {
@@ -100,26 +98,31 @@ function render(canvas, history, groupId) {
   }
   /* x 轴时间 */
   ctx.textAlign = 'center';
-  for (let i = 0; i <= 3; i++) {
-    const t = t0 + (t1 - t0) * i / 3;
-    ctx.fillText(fmtTime(t), PAD.l + w * i / 3, H - 6);
+  if (t1 === t0) {
+    ctx.fillText(fmtTime(t0, true), tx(t0), H - 6);
+  } else {
+    const interval = (t1 - t0) / 3;
+    for (let i = 0; i <= 3; i++) {
+      const t = t0 + interval * i;
+      ctx.fillText(fmtTime(t, interval < 60), tx(t), H - 6);
+    }
   }
 
   /* 折线 */
-  const seriesIdx = {};
-  g.series.forEach((sr, i) => { seriesIdx[sr.k] = i; });
-  for (const s of g.series) {
-    const si = seriesIdx[s.k];
-    ctx.strokeStyle = s.c; ctx.lineWidth = 1.6; ctx.beginPath();
+  for (const [si, s] of g.series.entries()) {
+    ctx.fillStyle = ctx.strokeStyle = s.c; ctx.lineWidth = 1.6; ctx.beginPath();
     let started = false;
-    for (const p of data) {
+    for (const [i, p] of data.entries()) {
       const v = p[s.k];
-      if (typeof v !== 'number' || !isFinite(v)) {
+      if (!Number.isFinite(v)) {
         started = false;
         continue;
       }
       const x = tx(p.t), y = tyFor(si, v);
-      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      if (started) ctx.lineTo(x, y);
+      else if (Number.isFinite(data[i + 1]?.[s.k])) ctx.moveTo(x, y);
+      else ctx.fillRect(x - 2, y - 2, 4, 4);
+      started = true;
     }
     ctx.stroke();
   }

@@ -147,6 +147,31 @@ function roundTrip(S) {
 }
 
 {
+  const whole = bed();
+  const split = bed();
+  for (const S of [whole, split]) {
+    FINANCE.initInsurance(S, '职工医保');
+    act(S, 'crrt');
+  }
+  E.tick(whole, 1);
+  for (let i = 0; i < 10; i++) E.tick(split, 0.1);
+  assert.equal(FINANCE.costSummary(whole).total, 3500.13);
+  assert.deepEqual(FINANCE.costSummary(split), FINANCE.costSummary(whole), '设备账单和医保按同样的模拟时长结算');
+
+  const clockLimit = bed();
+  clockLimit.t = Number.MAX_SAFE_INTEGER;
+  act(clockLimit, 'crrt');
+  E.tick(clockLimit, 0.2);
+  assert.equal(clockLimit.t, Number.MAX_SAFE_INTEGER);
+  assert.equal(E.advancedDevice(clockLimit, 'crrt').seconds, 0);
+  assert.equal(clockLimit.deviceRunningCost ?? 0, 0);
+
+  const patient = { cost: 500.25 };
+  FINANCE.initInsurance(patient, '居民医保');
+  assert.equal(FINANCE.costSummary(patient).reimb, 0.15, '医保支付 14.5 分时应进位');
+}
+
+{
   const fields = { contractility: 0.34, rr: 8, vdvt: 0.66, pao2: 45, paco2: 67, shuntSrc: { other: 0.32 } };
   const control = bed(fields);
   const va = bed(fields);
@@ -790,6 +815,31 @@ function roundTrip(S) {
   assert.equal(E.advancedDevice(loaded, id).phase, 'rewarming');
   assert.match(loaded.log.at(-1)[1], /亚低温治疗 试撤后开始受控复温.*操作前 控温暂停.*操作后 受控复温中/);
   assert.equal(E.advancedDeviceAction(loaded, id, 'trial').ok, false);
+}
+
+{
+  const id = 'aorticBypass';
+  const whole = bed({ aorticDissectionLoad: 0.7, aorticArchInvolved: true }, ['aorticDissection']);
+  whole.t = E.orderTest(whole, 'aorta_cta');
+  E.pollTests(whole);
+  whole.temp = 34;
+  act(whole, id);
+  const split = roundTrip(whole);
+  const reachedAt = whole.t + 62.5;
+  E.tick(whole, 182.5);
+  E.tick(split, 62.5);
+  assert.equal(E.advancedDevice(split, id).stableSeconds, 0);
+  E.tick(split, 120);
+  for (const S of [whole, split]) {
+    assert.equal(S.advancedCare[id].stableSince, reachedAt);
+    assert.equal(E.advancedDevice(S, id).stableSeconds, 120);
+    assert.equal(E.aorticBypassReady(S), true);
+  }
+  assert.equal(whole.deviceRunningCost, split.deviceRunningCost);
+
+  act(whole, id, 'trial');
+  act(whole, id, 'restore');
+  assert.equal(whole.advancedCare[id].stableSince, whole.t, '恢复时仍在靶温，立即重新开始观察');
 }
 
 {

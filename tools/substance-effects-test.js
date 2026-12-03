@@ -240,4 +240,96 @@ for (const [id, multiplier, minutes] of [['theophylline', 5, 30], ['lithium', 5,
     '药源性部分消退后保留病例原发抽搐');
 }
 
+const treatedWithAccess = { prehospitalAccess: { type: 'cvc', side: 'right' } };
+function reloadWithCase(state, spec, omit = []) {
+  const { cas, ...savedState } = state;
+  const saved = JSON.parse(JSON.stringify(savedState));
+  for (const field of omit) delete saved[field];
+  const restored = Object.assign(E.create(spec, state.patient), saved);
+  E.restorePatient(restored, saved);
+  return restored;
+}
+
+{
+  const spec = { id: 'absorbed-pesticide-treatment', ...treatedWithAccess,
+    init: { ...CASEGEN.BASE, tox: { op: 2 } } };
+  const [control, atropine, smallDose, oxime] = Array.from({ length: 4 }, () => E.create(spec, patient));
+  assert.equal(E.orderMedication(atropine, 'atropine', 1, '口服').ok, false);
+  assert.ok(E.orderMedication(atropine, 'atropine', 1, '静推').ok);
+  assert.ok(E.orderMedication(smallDose, 'atropine', 0.25, '静推').ok);
+  assert.ok(E.orderMedication(oxime, 'pralidoxime', 1, '静滴').ok);
+  assert.equal(atropine.tox.op, control.tox.op);
+  assert.equal(oxime.tox.op, control.tox.op);
+  for (const state of [control, atropine, smallDose, oxime]) advance(state, 5);
+  assert.equal(atropine.acheActivity, control.acheActivity);
+  assert.ok(oxime.acheActivity > control.acheActivity);
+  assert.ok(atropine.hr > smallDose.hr && smallDose.hr > control.hr);
+  assert.match(E.auscultate(control).left, /痰鸣音/);
+  assert.doesNotMatch(E.auscultate(atropine).left, /痰鸣音/);
+
+  const restored = reloadWithCase(atropine, spec, ['opExposureActive']);
+  assert.equal(advance(restored, 55).cholinergic, advance(atropine, 55).cholinergic);
+  assert.match(E.auscultate(restored).left, /痰鸣音/, '受体阻断减弱后，未恢复的酶活性仍可造成分泌物增多');
+  assert.equal(restored.tox.op, control.tox.op);
+}
+
+{
+  const spec = { ...CASEGEN.generate(6, 101, ['preeclampsia']), ...treatedWithAccess };
+  const [control, magnesium, cancelled] = Array.from({ length: 3 }, () => E.create(spec));
+  assert.equal(E.orderMedication(magnesium, 'magnesium', 4, '静推').ok, false);
+  assert.equal(E.orderMedication(magnesium, 'magnesium', 0, '静滴').ok, false);
+  assert.ok(E.orderMedication(magnesium, 'magnesium', 4, '静滴').ok);
+  assert.ok(E.orderMedication(cancelled, 'magnesium', 4, '静滴').ok);
+  assert.equal(E.drugActivity(magnesium, 'magnesium'), 0);
+  E.stopInfusion(cancelled, cancelled.pk.at(-1));
+  const observation = E.conditionReviewBaseline(control);
+  const advanceCase = (state, minutes) => {
+    for (let minute = 0; minute < minutes; minute++) {
+      E.tick(state, 60);
+      CASEGEN.step(state, 60, E);
+    }
+  };
+  for (const state of [control, magnesium, cancelled]) advanceCase(state, 18);
+  assert.ok(E.convulsionSigns(control) && E.convulsionSigns(cancelled));
+  assert.equal(E.convulsionSigns(magnesium), null);
+  assert.match(E.conditionReviewChange(control, observation), /抽搐/);
+  assert.ok(control.log.some(([, message, level, , , visible]) => visible && level === 'bad' && /出现全身抽搐/.test(message)));
+  assert.ok(E.dischargeCheck(control).reasons.some(reason => reason.includes('子痫相关抽搐')));
+  assert.equal(magnesium.delivered, false, '用药后仍需产科处置');
+
+  const restored = reloadWithCase(control, spec);
+  const old = reloadWithCase(magnesium, spec, ['eclampsiaRisk', 'eclampticSeizure', 'lastEclampticSeizureAt']);
+  assert.equal(old.eclampsiaRisk, 0);
+  assert.equal(old.eclampticSeizure, 0);
+  for (const state of [control, restored, old]) advanceCase(state, 1);
+  assert.equal(restored.eclampticSeizure, control.eclampticSeizure);
+  assert.equal(restored.lastEclampticSeizureAt, control.lastEclampticSeizureAt);
+  assert.equal(restored.log.filter(([, message]) => /出现全身抽搐/.test(message)).length, 1);
+  assert.doesNotMatch(restored.events.find(event => event.id === 'eclamptic-seizure').msg, /子痫/);
+}
+
+{
+  const { byId } = require('../prototype/traits.js');
+  const spec = { id: 'long-qt-magnesium', ...treatedWithAccess, traits: [byId('long_qt')], init: { ...CASEGEN.BASE } };
+  const [control, standard, lowDose, cancelled] = Array.from({ length: 4 }, () => E.create(spec, patient));
+  for (const state of [control, standard, lowDose, cancelled]) {
+    assert.ok(E.orderMedication(state, 'ondansetron', 9).ok);
+  }
+  for (const [state, dose] of [[standard, 2], [lowDose, 0.5], [cancelled, 2]]) {
+    assert.ok(E.orderMedication(state, 'magnesium', dose, '静滴').ok);
+  }
+  E.stopInfusion(cancelled, cancelled.pk.at(-1));
+  for (const state of [control, standard, lowDose, cancelled]) advance(state, 6);
+  assert.equal(standard.qtRisk, control.qtRisk, '硫酸镁降低室性心律风险时保留促 QT 暴露');
+  assert.ok(standard._vfRisk < lowDose._vfRisk && lowDose._vfRisk < control._vfRisk);
+  assert.equal(cancelled._vfRisk, control._vfRisk);
+
+  advance(standard, 2);
+  advance(control, 2);
+  assert.equal(control.rhythm, 'vf');
+  assert.equal(standard.rhythm, 'sinus');
+  standard.rhythm = 'vf';
+  assert.equal(advance(standard, 1).rhythm, 'vf', '已经出现室颤时继续按原有复苏流程处理');
+}
+
 console.log('普通病例、急诊首诊与无病探索的物质效应通过');

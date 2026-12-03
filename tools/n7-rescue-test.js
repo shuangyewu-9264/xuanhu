@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const G = require('../prototype/generator');
 const E = require('../prototype/engine');
+const intake = require('../prototype/intake');
 const coronary = require('../prototype/coronary-emergencies');
 const emergency = require('../prototype/emergency-cases');
 
@@ -131,10 +132,17 @@ function dissection(S, pressure) {
   const ascending = S.tags.includes('aorticDissection');
   const completed = ascending ? S.aorticSurgeryCompletedAt : S.tevarCompletedAt;
   if (completed != null) return;
-  if (!S.tests.aorta_cta) E.examine(S, ascending ? 'bilateral_bp' : 'legs');
+  if (!S.tests.aorta_cta) {
+    E.examine(S, ascending ? 'bilateral_bp' : 'legs');
+    for (const source of intake.view(S).sources) {
+      if (source.available) intake.ask(S, source.id, 'history');
+    }
+  }
   test(S, 'aorta_cta');
-  if ((S.hr > 80 || pressure.sys > 125) && pressure.map >= 70 && sinceOrder(S, 'labetalol') >= 12 * minute) {
-    medicine(S, 'labetalol');
+  const asthma = S.intake.known.some(fact => fact.section === 'history' && /^(哮喘|哮喘史)$/.test(fact.text));
+  const rateControl = asthma ? 'diltiazem' : 'labetalol';
+  if ((S.hr > 80 || pressure.sys > 125) && pressure.map >= 70 && sinceOrder(S, rateControl) >= 12 * minute) {
+    medicine(S, rateControl, asthma ? 10 : undefined, '静推');
   }
   if (ascending) {
     if (emergency.aorticBypassIndicated(S) && !S.advancedCare.aorticBypass) E.advancedDeviceAction(S, 'aorticBypass', true);

@@ -668,6 +668,26 @@ async function main() {
   const browser = await launchBrowser();
   try {
     await testBedsideMentalSigns(browser);
+    await withWard(browser, async page => {
+      await page.evaluate(() => {
+        const game = window.__LIFE_GAME;
+        game.startCase({ id: 'review-mild', name: '入院后病情转重', tags: [], goals: [],
+          init: { ...window.CASEGEN.BASE, k: 5.6 } }, true, 3);
+      });
+      await page.locator('#admissionIntro').click();
+      await page.evaluate(() => window.advanceSimulation(10));
+      const alerts = () => page.evaluate(() => window.__LIFE_GAME.S.log.filter(row => row[1].includes('病情加重')).length);
+      assert.equal(await alerts(), 0);
+      await page.evaluate(() => {
+        window.__LIFE_GAME.S.k = 6.8;
+        window.advanceSimulation(10);
+      });
+      assert.match(await page.locator('#toast').innerText(), /床位 1 病情加重：严重高血钾/);
+      assert.equal(await alerts(), 1);
+      await page.evaluate(() => window.advanceSimulation(10));
+      assert.equal(await alerts(), 1);
+      await page.locator('#pause').click();
+    });
     await testPause(browser);
     await testGlucoseReview(browser);
     await testConditionReview(browser);

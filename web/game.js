@@ -184,7 +184,7 @@ const ORGAN_META = {
   bladder: {n:'膀胱', f: (s, state) => [
     ['尿量', s.uoHourly, 'mL/h'], ['导尿管', state.urineDrained ? '已留置' : '未留置', '']]},
   brain:   {n:'脑',   f: (s, state) => [
-    ['意识', s.gcs, 'GCS'], ['脑灌注', s.map < 60 ? '不足' : '正常', ''], ['瞳孔', s.gcs < 6 ? '散大' : '等大', ''],
+    ['意识', s.gcs, 'GCS'], ['平均动脉压', s.map, 'mmHg'], ['瞳孔', pupilLabel(state), ''],
     ['床旁观察', E.convulsionSigns(state) ?? '未见抽搐', ''], eegOrganRow(state)]},
   lung:    {n:'肺',   f: s => [['SpO₂', s.spo2 ?? '无信号', s.spo2 == null ? '' : '%'], ['PaO₂', s.pao2, 'mmHg'], ['FiO₂', Math.round(s.fio2 * 100), '%'], ['PaCO₂', s.paco2, 'mmHg'], ['RR', s.rr, s.vent ? 'rpm · 机械通气' : 'rpm']]},
   heart:   {n:'心脏', f: (s, state) => [['HR', s.hr, 'bpm'], ['EF', E.hasPulse(state) ? s.ef : '—', E.hasPulse(state) ? '%' : ''], ['MAP', s.map, 'mmHg'], ['心律', LIFE_ECG.rhythmLabel(state), '']]},
@@ -199,6 +199,12 @@ const ORGAN_META = {
 function eegOrganRow(patient) {
   const reading = E.eegReading(patient);
   return ['连续脑电', E.advancedDevice(patient, 'eeg').active ? reading.text : '未监测', ''];
+}
+
+function pupilLabel(patient) {
+  const { miosis, leftDilated } = LIFE_EXAMS.pupilFindings(patient);
+  if (leftDilated) return miosis ? '左侧散大，右侧缩小' : '左侧散大';
+  return miosis ? '双侧缩小' : '双侧等大';
 }
 
 function bleedingStatus(state, site) {
@@ -357,9 +363,22 @@ function updateOrganValues() {
   });
 }
 /* ---------------- 体征 / 状态 ---------------- */
+function monitoredPressure({ sys, dia, map }) {
+  // 无自主搏动时引擎保存等值压力，旧档也可由等值压力恢复 MAP。
+  return Number.isFinite(sys) && sys === dia ? { sys: null, dia: null, map: map ?? sys } : { sys, dia, map };
+}
+
+function monitorPressureText(reading) {
+  const { sys, dia, map } = monitoredPressure(reading);
+  if (Number.isFinite(sys) && Number.isFinite(dia)) return `血压 ${sys}/${dia} mmHg`;
+  return Number.isFinite(map) ? `平均动脉压 ${map} mmHg（无搏动波形）` : '血压未记录';
+}
+
 function vitalList(S) {
   const s = E.snapshot(S);
   const sys = s.sys, dia = s.dia;
+  const pulsatile = E.hasPulse(S);
+  const lowPerfusion = !pulsatile && E.arrestPerfusionInadequate(S);
   const ed = isEDIntake(S);
   const known = ed ? E.knownResults(S) : null;
   const tempSource = ed ? edReading(S, known, 'temp') : null;
@@ -369,7 +388,8 @@ function vitalList(S) {
   const suffix = source => source ? (source.reportId ? '（上次）' : '（首测）') : '';
   return [
     {k:'hr',   n:'心率', v:s.hr,  u:'bpm', st: s.hr > 120 || s.hr < 50 ? 'crit' : (s.hr > 100 ? 'warn' : '')},
-    {k:'bp',   n:'血压', v:`${sys}|${dia}`, u:'', st: sys < 90 ? 'crit' : (sys < 100 ? 'warn' : '')},
+    pulsatile ? {k:'bp', n:'血压', v:`${sys}|${dia}`, u:'', st: sys < 90 ? 'crit' : (sys < 100 ? 'warn' : '')}
+      : {k:'bp', n:'平均动脉压', v:s.map, u:'mmHg', st: lowPerfusion ? 'crit' : ''},
     {k:'rr',   n:s.vent ? '机械通气' : '呼吸', v:s.rr, u:'rpm', st: s.rr < 8 ? 'crit' : (s.rr > 24 ? 'warn' : '')},
     {k:'spo2', n:'血氧', v:s.spo2 ?? '无信号', u:s.spo2 == null ? '' : '%',
      st: s.spo2 == null || s.spo2 < 92 ? 'crit' : (s.spo2 < 95 ? 'warn' : '')},
@@ -389,6 +409,10 @@ function renderVitals() {
       const key = event.target.closest('[data-v]')?.dataset.v;
       const v = vitalList(S).find(x => x.k === key);
       if (!v) return;
+      if (key === 'bp' && !E.hasPulse(S)) {
+        openDetail(v.n, '', [['当前', `${v.v} ${v.u}`], ['压力波形', '无自主搏动'], ['趋势', trend(key)]], '');
+        return;
+      }
       if (isEDIntake(S) && (key === 'temp' || key === 'gcs')) {
         openDetail(v.n, '', v.source ? [
           ['最近结果', `${v.v} ${v.u}`], ['来源', escapeHtml(v.source.name)], ['时间', edSampleText(v.source)],
@@ -418,8 +442,9 @@ function trend(k) {
   if (k === 'spo2' && E.isArrest(S)) return '—';
   let h = S.history.slice(-12);
   if (k === 'temp') h = h.filter(sample => Number.isFinite(sample.temp));
+  if (k === 'bp') h = h.map(monitoredPressure);
   if (h.length < 3) return '—';
-  const key = k === 'bp' ? 'sys' : k;
+  const key = k === 'bp' ? (E.hasPulse(S) ? 'sys' : 'map') : k;
   const a = h[0][key], b = h[h.length - 1][key];
   if (!Number.isFinite(a) || !Number.isFinite(b)) return '—';
   const d = b - a;
@@ -441,6 +466,7 @@ function temperatureLabel(temp) {
 function renderStates() {
   const s = E.snapshot(S);
   const ed = isEDIntake(S);
+  const pulsatile = E.hasPulse(S);
   const out = [];
   if (s.rhythm !== 'sinus' || LIFE_ECG.hasVentricularEctopy(S)) {
     out.push(ed ? LIFE_ECG.monitorRhythmLabel(S) : LIFE_ECG.rhythmLabel(S));
@@ -467,25 +493,27 @@ function renderStates() {
   }
   if (PE_INTERVENTION.active(S)) out.push('肺动脉导管取栓中');
   if (s.spo2 != null && s.spo2 < 92) out.push('低氧血症');
-  if (s.sys < 90) out.push('低血压');
+  if (pulsatile && s.sys < 90) out.push('低血压');
+  if (!pulsatile && E.arrestPerfusionInadequate(S)) out.push('灌注不足');
   if (ed) {
     if (S.bleedingSites?.trauma > 0) out.push('可见活动性外出血');
   } else {
     const tempLabel = temperatureLabel(S.temp);
     if (tempLabel) out.push(tempLabel);
     const pp = (s.sys || 0) - (s.dia || 0);
-    if ((S.tamponade || 0) > 0.3 && pp < 25) out.push('奇脉（吸气收缩压 −' + Math.round(10 + 8 * (S.tamponade || 0)) + '）');
+    if (pulsatile && (S.tamponade || 0) > 0.3 && pp < 25) out.push('奇脉（吸气收缩压 −' + Math.round(10 + 8 * (S.tamponade || 0)) + '）');
     if ((S.cvp || 0) > 9) out.push('颈静脉怒张');
     if ((S.ddimer || 0) > 3) out.push('D-二聚体 ' + S.ddimer.toFixed(1));
     if ((S.flush || 0) > 0.78) out.push('潮热');
-    if ((S.stemi || 0) > 0.2) out.push('ST 段抬高');
-    if ((S.stemi || 0) > 0.35) out.push('肌钙蛋白升高');
-    if ((S.hematoma || 0) > 0.55) out.push('左侧瞳孔散大');
+    if (!S.reperfused && S.stemi >= 0.18 && LIFE_ECG.canReadStSegment(S)) out.push('ST 段抬高');
+    if (LIFE_EXAMS.valueRow('troponin', LIFE_EXAMS.troponinReading(S)).flag) out.push('肌钙蛋白升高');
+    if (LIFE_EXAMS.pupilFindings(S).leftDilated) out.push('左侧瞳孔散大');
     if ((S.hematoma || 0) > 0.25) out.push('头部外伤');
-    if ((S.airwayResistance || 0) > 0.75) out.push('气道水肿');
+    const airway = LIFE_EXAMS.airwayFindings(S);
+    if (airway.upper >= 0.45) out.push('气道水肿');
     if ((S.coHb || 0) > 0.10) out.push('碳氧血红蛋白升高');
-    if ((S.tca || 0) > 0.2) out.push('QRS 增宽');
-    if ((S.hematoma || 0) > 0.2) out.push('颅内压升高');
+    if (s.rhythm !== 'vf' && s.rhythm !== 'asystole' && LIFE_ECG.qrsWidening(S) >= 0.3) out.push('QRS 增宽');
+    if ((S.icp || 0) >= 0.6) out.push('颅内压升高');
     const tox = S.tox || {};
     const benzo = E.benzodiazepineExposure(S);
     if (benzo.overdose) out.push('疑似苯二氮卓过量');
@@ -496,7 +524,7 @@ function renderStates() {
     else if (apap.aboveLimit) out.push('对乙酰氨基酚用量超出参考上限');
     if ((S.withdraw || 0) > 0.15) out.push('戒断反应');
     if ((S.anaphyl || 0) > 0.15) out.push('过敏性休克');
-    if ((S.bronchospasm || 0) > 0.25) out.push('支气管痉挛');
+    if (airway.lower >= 0.30) out.push('支气管痉挛');
     if ((S.hemolysis || 0) > 0.15) out.push('溶血');
   }
   const env = S.env || {};
@@ -519,7 +547,8 @@ function renderStates() {
     if (sign) el.title = sign.finding;
     el.addEventListener('click', () => {
       const name = el.dataset.state;
-      const term = name.startsWith('IABP · ') ? 'IABP' : sign?.name ?? name;
+      const term = name.startsWith('IABP · ') ? 'IABP' :
+        ({ '肌钙蛋白升高': '肌钙蛋白', '左侧瞳孔散大': '瞳孔散大', '颅内压升高': '颅内压', '支气管痉挛': '气道阻力' }[name] ?? sign?.name ?? name);
       const card = window.GLOSSARY && window.GLOSSARY.renderCard(term);
       if (sign) openDetail(name, '床旁观察', [['当前所见', sign.finding], ...(card?.kv.slice(1) ?? [])], '');
       else if (card) openDetail(card.title, card.sub, card.kv, '');
@@ -1467,7 +1496,7 @@ function reviewDelivery(patient) {
   const ongoing = patient.delivered || patient.deliveryStartedAt != null;
   const rows = [
     { sec: patient.delivered ? '产后观察 · 胎盘已娩出' : '病例情况 · 孕 34 周，重度子痫前期' },
-    { sec: `母体当前 · 血压 ${s.sys}/${s.dia} mmHg，SpO₂ ${s.spo2 == null ? '无信号' : s.spo2 + '%'}，FiO₂ ${Math.round(s.fio2 * 100)}%` },
+    { sec: `母体当前 · ${monitorPressureText(s)}，SpO₂ ${s.spo2 == null ? '无信号' : s.spo2 + '%'}，FiO₂ ${Math.round(s.fio2 * 100)}%` },
     ...(patient.delivered ? [
       { sec: '分娩记录 · ' + (patient.deliveryRecord ? escapeHtml(patient.deliveryRecord.maternal) : '旧病历仅记录了分娩完成') },
       { sec: '新生儿 · ' + (patient.deliveryRecord ? escapeHtml(patient.deliveryRecord.newborn) : '旧病历未记录去向') },
@@ -1601,8 +1630,9 @@ function refreshAorticOrder(patient) {
   const state = open ? E.advancedDevice(patient, 'aorticBypass') : EMERGENCY_CASES.tevarCirculation(patient);
   const elapsed = caseTime(state.stableSeconds || 0);
   const time = state.stableSecondsRequired;
-  const { sys, dia, map, hr, spo2 } = E.snapshot(patient);
-  const monitor = `血压 ${sys}/${dia}（MAP ${Math.round(map)}） · 心率 ${hr} · SpO₂ ${spo2 ?? '—'}%`;
+  const s = E.snapshot(patient);
+  const pressure = monitorPressureText(s) + (E.hasPulse(patient) ? `（MAP ${s.map}）` : '');
+  const monitor = `${pressure} · 心率 ${s.hr} · SpO₂ ${s.spo2 == null ? '无信号' : s.spo2 + '%'}`;
   const progress = open && !state.active ? '待心外科团队启动手术室控温与灌注'
     : (open ? '体温与循环' : '循环与氧合') + '已连续达标 ' + elapsed + ' / ' + caseTime(time) + '（模拟时间）';
   el.textContent = monitor + ' · ' + progress;
@@ -2321,7 +2351,7 @@ function refreshDischargeAssessment(patient, assessment) {
   }
   const pressure = E.bp(patient);
   $('#dischargeHr').textContent = Math.round(patient.hr) + ' 次/分';
-  $('#dischargeBp').textContent = `${pressure.sys}/${pressure.dia} mmHg · MAP ${pressure.map} mmHg`;
+  $('#dischargeBp').textContent = monitorPressureText(pressure) + (E.hasPulse(patient) ? ` · MAP ${pressure.map} mmHg` : '');
   const tone = $('#assessmentTone');
   if (tone) {
     const reading = CASEGEN.vascularTone(patient);
@@ -2416,9 +2446,27 @@ function ensureMentorDOM() {
 
 function levelRows() {
   return Object.entries(MENTOR.LEVELS).map(([id, L]) => ({
-    n: L.name, tag: L.note, amt: id === level ? '当前' : '',
-    run: () => { level = id; try { localStorage.setItem('life.level', id); } catch (e) {} syncLevel(); dismissSheet(); if (S) showAdvice(id !== 'expert'); },
+    n: L.name, tag: id === 'learning' ? '直接给答案。练习分供复盘，正式评分和成就从其他模式累计。' : L.note, amt: id === level ? '当前' : '',
+    run: () => {
+      level = id;
+      for (const { S: patient } of beds) if (patient.running) recordGuidanceLevel(patient, id);
+      try { localStorage.setItem('life.level', id); } catch (e) {}
+      syncLevel();
+      dismissSheet();
+      if (S) showAdvice(id !== 'expert');
+      saveGame();
+    },
   }));
+}
+function recordGuidanceLevel(patient, id) {
+  patient.usedGuidanceLevels ??= [];
+  if (!patient.usedGuidanceLevels.includes(id)) patient.usedGuidanceLevels.push(id);
+  patient._level = id;
+}
+function recordMentorHelp(patient) {
+  if (!patient.running || patient.usedMentorHelp) return;
+  patient.usedMentorHelp = true;
+  saveGame();
 }
 function syncLevel() {
   const ask = document.getElementById('btnAsk');
@@ -2449,6 +2497,7 @@ function showAdvice(force) {
       pending ? '已有检查待回报。可继续问诊、查体，结合报告复评。' :
         '先看生命体征和接诊资料，再按主诉补充问诊、查体和检查。复评时留意各次检查的采样时间。';
     card.style.display = 'block';
+    recordMentorHelp(S);
     syncLevel();
     return;
   }
@@ -2468,6 +2517,7 @@ function showAdvice(force) {
   const a = MENTOR.advise(S, level);
   txt.textContent = a.empty ? a.text : a.text + (a.count > 1 ? `（还有 ${a.count - 1} 项待处理）` : '');
   card.style.display = 'block';
+  if (!a.empty) recordMentorHelp(S);
   syncLevel();
 }
 
@@ -2504,6 +2554,7 @@ function judge(r, entry, patient) {
   const last = entry || patient.log?.at(-1);
   if (last) markEvent(last, patient);
   if (!r?.msg) return false;
+  patient.usedMentorHelp = true;
   const points = r.ok === false ? E.MENTOR_DEDUCTION_POINTS : 0;
   if (points) {
     patient.penalties = (patient.penalties || 0) + 1;
@@ -2675,7 +2726,14 @@ function loadGame() {
       E.restoreTemperature(st, item.s);
       E.restoreDischargeObservation(st, item.s);
       E.restoreChestXrayReports(st);
+      st._wasSevere ??= !!bedsideSevereReason(st);
       if (st.death || st.discharged || st.dischargeOutcome?.status === 'failed') st.running = false;
+      if (!Array.isArray(st.usedGuidanceLevels)) {
+        for (const id of [st.admissionSettings?.level, st._level ?? d.level]) {
+          if (Object.hasOwn(MENTOR.LEVELS, id)) recordGuidanceLevel(st, id);
+        }
+      }
+      st.usedMentorHelp ??= st.penalties > 0 || st.log?.some(entry => typeof entry?.[1] === 'string' && entry[1].startsWith('带教点评：')) || false;
       if (!Array.isArray(st.usedRealismRules)) {
         st.usedRealismRules = [...new Set([...(st.admissionSettings?.realism ? ['insurance'] : []), ...enabledRules()])];
       }
@@ -2701,6 +2759,7 @@ function loadGame() {
     activeIdx = rebuiltActive;
     S = beds[activeIdx].S;
     if (Object.hasOwn(MENTOR.LEVELS, d.level)) level = storedGuidanceLevel() ?? d.level;
+    for (const { S: patient } of beds) if (patient.running) recordGuidanceLevel(patient, level);
     if (validCaseDifficulty(d.caseDiff)) caseDiff = storedCaseDifficulty() ?? d.caseDiff;
     return true;
   } catch (e) { return false; }
@@ -2741,7 +2800,8 @@ function openRecords() {
   if (!list.length) rows.push({ n:'还没有病历', tag:'完成一例后自动归档', amt:'', run: () => {} });
   for (const r of list) {
     rows.push({
-      n: escapeHtml(r.病例名), tag: `${escapeHtml(r.结局说明 || r.结局)} · ${escapeHtml(r.耗时)} 分钟`, amt: escapeHtml(r.评分 ?? '—') + ' 分',
+      n: escapeHtml(r.病例名), tag: `${escapeHtml(r.结局说明 || r.结局)} · ${escapeHtml(r.耗时)} 分钟`,
+      amt: escapeHtml(r.练习分 ?? r.评分 ?? '—') + (isPracticeRecord(r) ? ' 练习分' : ' 分'),
       run: () => openCaseRecord(r),
     });
   }
@@ -3022,17 +3082,17 @@ function loop(ts) {
       b.crit = crit;
     }
 
-    /* 进入重症：弹窗提醒（每例只弹一次，回到轻症后可再次触发） */
-    try {
-      const nowSevere = isEDIntake(S) ? !!edAttentionReason(S) : isSevere(S);
-      if (nowSevere && !S._wasSevere) {
-        /* 只在"由轻转重"那一刻弹；开局即重症不弹（_ready 之前也不弹） */
-        if (S._ready && !bedEmergencyMessage(S) && !severePopup && !lobbyIsActive()) { showSeverePopup(); warnings.add(S); }
-        S._wasSevere = 1;
-      } else if (!nowSevere) {
-        S._wasSevere = 0;
+    for (const [index, { S: patient }] of beds.entries()) {
+      const reason = bedsideSevereReason(patient);
+      if (reason && !patient._wasSevere && !bedEmergencyMessage(patient)) {
+        const message = `床位 ${index + 1} 病情加重：${reason}，请复评`;
+        patient.log.push([E.fmt(patient.t), message, 'warn', patient.t, null, true]);
+        notices.push({ patient, message, urgent: true });
+        warnings.add(patient);
+        if (speed !== 1 && !observation) resetSpeed();
       }
-    } catch (e) {}
+      patient._wasSevere = !!reason;
+    }
     const inLobby = lobbyIsActive();
     let rPeak = false;
     if (!document.hidden) {
@@ -3130,6 +3190,7 @@ function renderHUD() {
   if ($('#sheet').classList.contains('on')) {
     const panel = $('#sheetTitle').dataset;
     if (panel.view === 'access') refreshAccessSheet(S);
+    if (panel.view === 'chart') refreshOpenChart(S, panel.chartGroup);
     if (panel.view === 'drug-config') {
       const button = $('#dGo[data-order-label]');
       if (button) refreshDrugAccess(S, button);
@@ -3242,8 +3303,10 @@ function edAttentionReason(st) {
 }
 
 function edReviewReadings(patient) {
-  const { hr, rr, sys, spo2, rhythm } = E.snapshot(patient);
-  return { hr, rr, sys, spo2, rhythm, ectopy: LIFE_ECG.hasVentricularEctopy(patient), convulsions: E.convulsionSigns(patient),
+  const s = E.snapshot(patient);
+  const { hr, rr, spo2, rhythm } = s;
+  const { sys, map } = monitoredPressure(s);
+  return { hr, rr, sys, map, spo2, rhythm, ectopy: LIFE_ECG.hasVentricularEctopy(patient), convulsions: E.convulsionSigns(patient),
     visibleDIC: !!patient.visibleDIC, padBleeding: E.afeVisibleBleeding(patient), externalBleeding: patient.bleedingSites?.trauma > 0 };
 }
 
@@ -3257,7 +3320,8 @@ function edReviewChange(patient, start) {
   if (current.externalBleeding !== start.externalBleeding) return current.externalBleeding ? '可见活动性外出血' : '未再见活动性外出血';
   for (const [field, label, unit, delta] of [
     ['hr', '心率', '次/分', 15], ['rr', '呼吸频率', '次/分', 5],
-    ['sys', '收缩压', 'mmHg', 15], ['spo2', '血氧 SpO₂', '%', 4],
+    start.sys == null ? ['map', '平均动脉压', 'mmHg', 15] : ['sys', '收缩压', 'mmHg', 15],
+    ['spo2', '血氧 SpO₂', '%', 4],
   ]) {
     if (Number.isFinite(start[field]) && Number.isFinite(current[field]) &&
       Math.abs(current[field] - start[field]) >= delta) {
@@ -3466,7 +3530,7 @@ function openOperationLog(patient) {
 /* ---------------- 结束 / 复盘 ---------------- */
 function buildTimeline(st) {
   const events = st.tl || [];
-  const vitals = e => `血压 ${e.sys}/${e.dia} · 心率 ${e.hr} · SpO₂ ${e.spo2 == null ? '无信号' : e.spo2 + '%'} · 血钾 ${e.k} · pH ${e.ph}`;
+  const vitals = e => `${monitorPressureText(e)} · 心率 ${e.hr} · SpO₂ ${e.spo2 == null ? '无信号' : e.spo2 + '%'} · 血钾 ${e.k} · pH ${e.ph}`;
   if (!st.log?.length) return events.map(e => [E.fmt(e.t), displayInfusionReceipt(e.label), vitals(e)]);
   const byLabel = new Map();
   for (const e of events) {
@@ -3491,7 +3555,6 @@ function closePatientOverlays() {
   lastCaseReview = false;
   closeSheet();
   $('#detail').classList.remove('on');
-  if (severePopup) { severePopup.remove(); severePopup = null; }
 }
 
 function focusBed(i) {
@@ -3592,15 +3655,12 @@ function openStats() {
   try { recs = JSON.parse(localStorage.getItem('life.records') || '[]') || []; } catch (e) {}
   let hb = { entries: [] };
   try { hb = JSON.parse(localStorage.getItem('life.handbook') || 'null') || { entries: [] }; } catch (e) {}
-  let ach = [];
-  try { ach = JSON.parse(localStorage.getItem('life.ach') || '[]') || []; } catch (e) {}
-
   const total = recs.length;
   const cured = recs.filter(caseSucceeded).length;
   const died = recs.filter(r => r.结局 === '死亡').length;
   const rate = total ? Math.round(cured / total * 100) : 0;
-  const avg = k => {
-    const v = recs.map(r => Number(r[k]) || 0);
+  const avg = (k, records = recs) => {
+    const v = records.map(r => Number(r[k]) || 0);
     return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : 0;
   };
 
@@ -3625,15 +3685,16 @@ function openStats() {
   html += '<table style="width:100%;border-collapse:collapse;font-size:13px">';
   const row = (k, v) => '<tr><td style="padding:6px 4px;color:var(--ink-3)">' + k + '</td>' +
     '<td style="padding:6px 4px;text-align:right;font-weight:600">' + v + '</td></tr>';
-  html += row('总局数', total);
+  html += row('归档局数', total);
   html += row('出院', cured);
   html += row('出院判定失败', recs.filter(r => r.结局 === '出院判定失败').length);
   html += row('死亡', died);
   html += row('出院率', rate + '%');
   html += row('平均耗时', avg('耗时') + ' min');
   html += row('平均费用', '¥' + avg('费用'));
-  html += row('平均评分', avg('评分'));
-  html += row('解锁成就', (Array.isArray(ach) ? ach.length : Object.keys(ach).length) + ' 个');
+  const scored = recs.filter(r => !isPracticeRecord(r) && r.评分 != null);
+  html += row('平均评分', scored.length ? avg('评分', scored) : '—');
+  html += row('解锁成就', (window.ACHIEVEMENTS?.unlocked().size ?? 0) + ' 个');
   html += '</table></div>';
 
   html += '<div class="sec">最常遇到的诊断</div><div style="padding:0 12px 10px">';
@@ -3647,7 +3708,7 @@ function openStats() {
   html += '</div>';
 
   /* 近 10 局走势 */
-  const last = recs.slice(0, 10).reverse();
+  const last = scored.slice(0, 10).reverse();
   if (last.length) {
     html += '<div class="sec">最近 ' + last.length + ' 局评分</div><div style="padding:0 12px 14px">';
     html += last.map(r => {
@@ -3663,7 +3724,7 @@ function openStats() {
     html += '</div>';
   }
 
-  openSheet('统计', '从病历档案与手册汇总', []);
+  openSheet('统计', '病例统计取最近 30 份归档。诊断与误治来自行医手册。', []);
   const list = document.querySelector('#sheetList');
   if (list) list.innerHTML = html;
 }
@@ -3794,8 +3855,13 @@ function caseSucceeded(record) {
   return ['出院', '转入心内科', '转入心脏监护'].includes(record.结局);
 }
 
+function isPracticeRecord(record) {
+  return record.练习分 != null || record.设置?.usedGuidanceLevels?.includes('learning') ||
+    record.设置?.admission?.level === 'learning' || record.设置?.level === 'learning';
+}
+
 function archiveCase(st, wardCount) {
-  st._level = level;
+  st._level ??= level;
   st._beds = wardCount;
   const breakdown = E.scoreBreakdown(st);
   const min = Math.round(st.t / 60);
@@ -3804,12 +3870,14 @@ function archiveCase(st, wardCount) {
   const chart = INTAKE.view(st);
   const settings = {
     admission: st.admissionSettings,
-    level, realism: rules.length > 0, rules,
+    level: st._level, usedGuidanceLevels: st.usedGuidanceLevels, usedMentorHelp: st.usedMentorHelp,
+    realism: rules.length > 0, rules,
     usedRules: st.usedRealismRules ?? rules,
     difficulty: st.diff ?? st.cas?.diff ?? null,
     intakeDifficulty: st.intake.difficulty,
     fixed: st.caseId !== 'gen' && st.diff == null && st.cas?.diff == null,
   };
+  const practice = isPracticeRecord({ 设置: settings });
 
   /* === HANDBOOK PATCH: 诊断分类 + 行医手册（只记录本局实际发生的事） === */
   try {
@@ -3875,7 +3943,8 @@ function archiveCase(st, wardCount) {
       类型: st.ins.t, 支付: bill.reimb, 自付: bill.selfPay, 家庭承受力: bill.cap,
       全自费项目: bill.selfPayOnly, 部分支付先自付: bill.partialUpfront, 纳入医保计算: bill.eligible,
     } : null,
-    评分: breakdown.score,
+    评分: practice ? undefined : breakdown.score,
+    练习分: practice ? breakdown.score : undefined,
     计分明细: breakdown,
     病史复盘: INTAKE.debrief(st),
     检查报告: E.reports(st),
@@ -3893,7 +3962,7 @@ function archiveCase(st, wardCount) {
   }
 
   /* 成就判定：只报新解锁的，避免刷屏；学习模式按说明不解锁成就 */
-  const newAch = (window.ACHIEVEMENTS && level !== 'learning') ? window.ACHIEVEMENTS.evaluate(st) : [];
+  const newAch = (window.ACHIEVEMENTS && !practice) ? window.ACHIEVEMENTS.evaluate(st) : [];
   const achNames = newAch.map(id => {
     const a = window.ACHIEVEMENTS.list.find(x => x.id === id);
     return a ? a.name : id;
@@ -3915,8 +3984,11 @@ function caseSettingsRows(settings) {
     return start === settings[key] ? end : label(start) + '（接诊） → ' + end + '（结算）';
   }
   const difficulty = validCaseDifficulty(settings.difficulty) ? caseDifficultyLabel(settings.difficulty) : null;
+  const otherGuidance = settings.usedGuidanceLevels?.filter(id => id !== settings.admission?.level && id !== settings.level) ?? [];
   return [
     ['指导等级', selection('level', guidance)],
+    ...(otherGuidance.length ? [['本局也使用过', otherGuidance.map(guidance).join('、')]] : []),
+    ...(settings.usedMentorHelp ? [['带教帮助', '本局显示过提示或点评']] : []),
     ['病例难度', difficulty ?? (settings.fixed ? '固定病例' : '未记录')],
     ...(settings.fixed && validCaseDifficulty(settings.intakeDifficulty)
       ? [['病历难度', caseDifficultyLabel(settings.intakeDifficulty)]] : []),
@@ -3948,6 +4020,7 @@ function archivedCaseRetry(record) {
 
 function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
   const ok = caseSucceeded(r);
+  const practice = isPracticeRecord(r);
   const summary = [['诊断', r.诊断 || r.病例名], ['住院用时', r.耗时 + ' 分钟'], ['诊疗费用', money(r.费用)]];
   if (r.热射病入院阶段) summary.push(['热射病入院阶段', r.热射病入院阶段]);
   if (r.药费 != null) summary.push([r.药费部分记录 ? '药费含血制品（更新后）' : '药费（含血液制品）', money(r.药费)]);
@@ -4012,9 +4085,10 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
     ${retryCase ? '<div class="case-review-retry"><button type="button" class="pill">重开本病例</button><span>从接诊时重新开始，沿用当前病房的现实模式设置。</span></div>' : ''}
     <section class="case-review-section case-review-summary"><h5>病例摘要</h5><dl>
       ${summary.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join('')}</dl></section>
-    <section class="case-review-section case-review-score"><h5>评分明细</h5><table>
+    <section class="case-review-section case-review-score"><h5>${practice ? '练习分明细' : '评分明细'}</h5><table>
       <tbody>${scoreRows.map(([label, value]) => `<tr><th scope="row">${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join('')}</tbody>
-      <tfoot><tr><th scope="row">最终得分</th><td>${escapeHtml(r.评分 ?? '—')} / ${escapeHtml(breakdown?.maxScore ?? 100)}</td></tr></tfoot></table>
+      <tfoot><tr><th scope="row">${practice ? '练习分' : '最终得分'}</th><td>${escapeHtml(r.练习分 ?? r.评分 ?? '—')} / ${escapeHtml(breakdown?.maxScore ?? 100)}</td></tr></tfoot></table>
+      ${practice ? '<p>本局使用过学习模式，练习分仅供复盘。</p>' : ''}
       ${costRule ? `<p>家庭自付 ${money(costRule.selfPay)} / 预算 ${money(costRule.budget)}（${escapeHtml(costRule.percent)}%），扣 ${escapeHtml(costRule.points)} 分。预算使用至 50% 免扣，用满扣 15 分，达到两倍封顶扣 30 分。</p>` : ''}
       ${breakdown ? '<p>模拟评分依据病例结局、用时、费用和已记录的扣分。带教点评覆盖部分临床决策。</p>' : '<p>旧病历未保存加扣分明细。</p>'}</section>
     <section class="case-review-section case-review-log-panel"><h5 id="caseReviewLogHeading">操作日志${log?.length ? ' · ' + log.length + ' 条' : ''}</h5>
@@ -4060,6 +4134,21 @@ function showCaseReview(st, { record }) {
 /* === HANDBOOK PATCH: 手册入口与首次体征提示 === */
 
 /* ---------------- 指标走势图 ---------------- */
+const chartHistoryEnd = new WeakMap();
+
+function refreshOpenChart(patient, group) {
+  const canvas = $('#chartCv');
+  if (!canvas) return;
+  const history = patient.history || [];
+  const lastSample = history.at(-1) ?? null;
+  if (chartHistoryEnd.get(canvas) === lastSample) return;
+  chartHistoryEnd.set(canvas, lastSample);
+  const samples = group === 'bp' ? history.map(point => ({ ...point, ...monitoredPressure(point) })) : history;
+  window.CHART.render(canvas, isEDIntake(patient)
+    ? samples.map(({ t, sys, dia, map, hr, rr }) => ({ t, sys, dia, map, hr, rr }))
+    : samples, group);
+}
+
 function openChart(gid) {
   if (!S) {
     openSheet('指标走势', '接诊患者后可查看指标走势', []);
@@ -4082,17 +4171,14 @@ function openChart(gid) {
     '<canvas id="chartCv" style="width:100%;height:230px;display:block"></canvas>' +
     '<div class="note" style="margin:10px 12px;font-size:11.5px;color:var(--ink-3)">' +
       (ed ? '图表使用床旁监护记录。血氧趋势可点床旁血氧，化验前后对照请看「报告」。'
-        : '采样每 30 游戏秒一次，最多保留最近 720 个点。') +
+        : '约每 10 个模拟秒采样一次，最多保留最近 720 个点。') +
     '</div>';
-  const draw = (id) => {
-    const history = patient.history || [];
-    window.CHART.render(document.getElementById('chartCv'), ed
-      ? history.map(({ t, sys, dia, map, hr, rr }) => ({ t, sys, dia, map, hr, rr }))
-      : history, id);
-  };
-  draw(cur.id);
+  Object.assign($('#sheetTitle').dataset, { view: 'chart', chartGroup: cur.id });
+  refreshOpenChart(patient, cur.id);
   list.querySelectorAll('[data-g]').forEach(el => {
-    el.addEventListener('click', () => { openChart(el.dataset.g); });
+    el.addEventListener('click', () => {
+      if (list.contains(el) && isCurrentPatient(patient)) openChart(el.dataset.g);
+    });
   });
 }
 
@@ -4134,53 +4220,11 @@ function ensurePresentation(S) {
       console.warn('[presentation] 病程预热失败，使用原接诊状态', e);
     }
   }
-  /* 开局是否已是重症：决定要不要弹"转入重症"（开局即重症不弹） */
-  try { S._wasSevere = (isEDIntake(S) ? edAttentionReason(S) : isSevere(S)) ? 1 : 0; } catch (e) { S._wasSevere = 0; }
-  /* 给 1.5 秒缓冲，避免刚创建就弹 */
-  try { setTimeout(() => { S._ready = 1; }, 1500); } catch (e) {}
   return S;
 }
 
-/* 重症弹窗 */
-let severePopup = null;
-function showSeverePopup() {
-  if (severePopup) return;
-  const ed = isEDIntake(S);
-  const b = (E.bp ? E.bp(S) : {});
-  const reasons = [];
-  if (ed) {
-    const reason = edAttentionReason(S);
-    if (reason) reasons.push(reason);
-  } else {
-    if (S.gcs < 12) reasons.push('意识 GCS ' + S.gcs);
-    if ((b.map ?? 90) < 65) reasons.push('MAP ' + Math.round(b.map));
-    if (E.hasPulse(S) && S.spo2 < 90) reasons.push('SpO₂ ' + Math.round(S.spo2) + '%');
-    if (S.k > 6.5) reasons.push('血钾 ' + S.k.toFixed(1));
-    if (E.temperatureStatus(S.temp) === 'crit') reasons.push(`${temperatureLabel(S.temp)} ${S.temp.toFixed(1)}℃`);
-    if (S.rhythm !== 'sinus') reasons.push(LIFE_ECG.rhythmLabel(S));
-    if (S.vent) reasons.push('已插管');
-  }
-  const el = document.createElement('div');
-  el.id = 'severePopup';
-  el.style.cssText = 'position:fixed;inset:0;z-index:300;display:flex;align-items:center;justify-content:center;' +
-    'padding:max(12px,var(--safe-t)) max(12px,var(--safe-r)) max(12px,var(--safe-b)) max(12px,var(--safe-l));' +
-    'background:rgba(0,0,0,.42)';
-  el.innerHTML =
-    '<div style="width:min(420px,88vw,100%);max-height:100%;overflow:auto;overscroll-behavior:contain;' +
-      'background:var(--card);color:var(--ink);border-radius:16px;padding:20px 20px 16px;' +
-      'box-shadow:0 20px 60px rgba(0,0,0,.35);border:1px solid rgba(211,58,58,.35)">' +
-      '<div style="font-size:11px;letter-spacing:2px;color:var(--red);margin-bottom:6px">⚠ 病情加重</div>' +
-      '<div style="font-size:18px;font-weight:700;margin-bottom:8px">' + (ed ? '请立即复评' : '已转入重症') + '</div>' +
-      '<div style="font-size:13px;line-height:1.7;color:var(--ink-2)">' + (reasons.length ? reasons.join(' · ') : '生命体征恶化') + '</div>' +
-      '<div style="font-size:12.5px;line-height:1.7;color:var(--ink-3);margin-top:8px">' +
-        (ed ? '结合床旁监护复评，按需安排检查。' : '从现在起血液指标改为实时监护；床位费按重症计。') + '</div>' +
-      '<button id="sevOk" style="margin-top:14px;width:100%;padding:11px;border-radius:11px;border:1px solid rgba(211,58,58,.4);background:rgba(211,58,58,.10);color:var(--red);font:inherit;font-weight:700;cursor:pointer">知道了</button>' +
-    '</div>';
-  document.body.appendChild(el);
-  severePopup = el;
-  const close = () => { el.remove(); severePopup = null; };
-  el.querySelector('#sevOk').addEventListener('click', close);
-  el.addEventListener('click', (ev) => { if (ev.target === el) close(); });
+function bedsideSevereReason(patient) {
+  return isEDIntake(patient) ? edAttentionReason(patient) : severeCondition(patient, E.bp(patient));
 }
 
 /* ---------------- 关于 / 隐私 ---------------- */
@@ -4320,7 +4364,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.61.8';
+const APP_VERSION = '1.62.0';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -4866,7 +4910,8 @@ function checkSigns() {
   try { list = window.SIGNS.detect(S) || []; } catch (e) { return; }
   if (isEDIntake(S)) {
     const monitored = ['ventricular_fibrillation', 'asystole', 'severe_hypoxemia', 'severe_hypotension',
-      'hypoxemia', 'tachypnea', 'bradypnea', 'apnea', 'tachycardia', 'bradycardia', 'severe_bradycardia', 'hypotension', 'narrow_pulse_pressure'];
+      'arrest_low_perfusion', 'hypoxemia', 'tachypnea', 'bradypnea', 'apnea', 'tachycardia', 'bradycardia',
+      'severe_bradycardia', 'hypotension', 'narrow_pulse_pressure'];
     list = list.filter(sign => monitored.includes(sign.id));
   }
   if (!list.length) return;
@@ -5034,11 +5079,14 @@ function prepareCase(st, intakeDifficulty = caseDiff) {
   st.admissionInsurance = st.ins ? { ...st.ins } : null;
   const rules = enabledRules(st);
   st.admissionSettings = { level, realism: rules.length > 0, rules };
+  recordGuidanceLevel(st, level);
+  st.usedMentorHelp = false;
   st.usedRealismRules = [...rules];
   st.realismBonusRules = st.cas.exploration ? [] : [...rules];
   const { hr, sys, dia, temp, rr, spo2, gcs } = E.snapshot(st);
   st.admissionVitals = { t: st.t, hr, sys, dia, temp, rr, spo2, gcs, vent: !!st.vent, rhythm: st.rhythm };
   INTAKE.init(st, st.diff ?? intakeDifficulty);
+  st._wasSevere = !!bedsideSevereReason(st);
   try { if (window.DIAGNOSIS) st.dx0 = window.DIAGNOSIS.classify(st); } catch (e) {}
   return st;
 }
@@ -5061,7 +5109,7 @@ function admissionChartRows(chart, v) {
   if (v) {
     rows.push(['接诊首测', caseTime(v.t)],
       ['体温 / 心率', escapeHtml(`${v.temp ?? '—'} ℃ · ${v.hr} 次/分`)],
-      ['血压 / 呼吸', escapeHtml(`${v.sys}/${v.dia} mmHg · ${v.rr} 次/分`)],
+      ['血压 / 呼吸', escapeHtml(`${monitorPressureText(v)} · ${v.rr} 次/分`)],
       ['SpO₂ / 意识', escapeHtml(`${v.spo2 == null ? '无信号' : v.spo2 + '%'} · GCS ${v.gcs}`)]);
   } else rows.push(['接诊首测', '旧存档未记录']);
   return rows;
@@ -5413,6 +5461,7 @@ function severeCondition(st, pressure, includeVentilation = true) {
   if (consciousnessStatus(st.gcs) === 'crit') return '意识障碍';
   if (st.visibleDIC) return '多处弥漫性渗血';
   if ((pressure.map ?? 90) < 65) return '平均动脉压过低';
+  if (st.spo2 == null) return '脉氧无信号';
   if (st.spo2 < 90) return '血氧过低';
   if (st.hr > 130 || st.hr < 45) return '心率异常';
   if (st.k > 6.5) return '严重高血钾';
@@ -5454,6 +5503,22 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.0', notes: [
+    '氧疗按吸入氧浓度连续改变一氧化碳清除速度。重度低通气和慢阻肺急性气流阻塞时，复查血气可看到氧与二氧化碳的变化。',
+    '血液共氧测定注明采样时的吸氧浓度和结果判读。快速床旁检查新增离子钙，可在输血或血浆置换后复查。',
+    '阿托品暂时缓解有机磷中毒的分泌物和气道表现。重度子痫前期和长 QT 相关心律风险现在会对硫酸镁产生反应。',
+    '脑面板和查体采用同一套瞳孔体征，肺部听诊区分烧伤喉部水肿与支气管痉挛。肌钙蛋白提示与同一时刻的采血一致。',
+  ] },
+  { v: '1.61.9', notes: [
+    '纳洛酮按给药途径起效。哮喘体质的气道反应随 β 阻滞剂的种类和药效变化，停泵后逐步缓解。',
+    '长 QT 体质按仍在起效的药量累计心律风险，已清除的上一疗程不会叠加到下一次给药。',
+    '病情由轻转重时标出床号和复评原因，记录在本床日志，提醒期间可继续抢救。',
+    '指标趋势图在打开时持续接收本床新采样，单个读数和缺测间隙也能区分。',
+    'VA-ECMO 维持灌注但没有自主搏动时，床旁及趋势图单独呈现平均动脉压。',
+    '取栓与术前控温按实际完成时刻结算，统一器械费与医保的分位取整。',
+    '修正一氧化碳中毒等病例的病历归类、临界出院读数、会诊码粘贴与结算成就。',
+    '学习病例显示练习分；正式均分与独立完成类成就按本床实际使用的指导模式结算。',
+  ] },
   { v: '1.61.8', notes: ['检查目录支持按名称和常用别名查找项目，N7 可用「腹部超声」查找肝胆超声。', '修正出院评估中循环血量接近目标时的显示，并兼容难度以数字文本保存的旧床位。'] },
   { v: '1.61.7', notes: ['N7 新增独立专科病例羊水栓塞，产后急性心肺衰竭可伴凝血消耗和弥漫性出血。', '完善 DIC 的进展与恢复，肉眼可见弥漫性渗血时在临床状态显示 DIC。', '洗胃按实际口服时间减少胃内残留，可中止续作，并与气道保护判定联动。'] },
   { v: '1.61.6', notes: ['新生成的 N7 胰腺炎病例新增肝胆超声和 ERCP 取石。仅胆总管结石需要取石后出院。'] },
@@ -5796,8 +5861,8 @@ function bindDialogFocus() {
   const openers = new WeakMap();
   let current = null;
   function sync() {
-    const next = $('#severePopup') || (lobby.style.display === 'flex' ? lobby :
-      detail.classList.contains('on') ? detail : sheet.classList.contains('on') ? sheet : null);
+    const next = lobby.style.display === 'flex' ? lobby :
+      detail.classList.contains('on') ? detail : sheet.classList.contains('on') ? sheet : null;
     if (next === current) return;
     const previous = current;
     current = next;
@@ -5811,7 +5876,7 @@ function bindDialogFocus() {
     }
     if (next) {
       if (!next.contains(document.activeElement)) openers.set(next, document.activeElement);
-      const first = next.querySelector('[aria-current="true"], #sevOk') ||
+      const first = next.querySelector('[aria-current="true"]') ||
         next.querySelector('button:not(:disabled)');
       first?.focus({ preventScroll: true });
     } else {
@@ -5826,7 +5891,6 @@ function bindDialogFocus() {
     event.preventDefault();
     if (current === detail) closeDetail();
     else if (current === sheet) dismissSheet();
-    else if (current.id === 'severePopup') current.querySelector('#sevOk').click();
     else if (beds.length) hideLobby();
   });
   sync();

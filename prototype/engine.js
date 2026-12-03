@@ -108,7 +108,7 @@ function restoreVentilator(S, saved) {
 /* 氧解离曲线（Hill）：S = P^2.7 / (P^2.7 + 26.6^2.7) */
 const HILL_P50 = 26.6, HILL_N = 2.7;
 const HILL_P50_POWER = Math.pow(HILL_P50, HILL_N);
-const hill = p => { const x = Math.pow(Math.max(1, p), HILL_N); return x / (x + HILL_P50_POWER); };
+const hill = p => { const x = Math.pow(Math.max(0, p), HILL_N); return x / (x + HILL_P50_POWER); };
 const inverseHill = saturation => HILL_P50 * Math.pow(saturation / (1 - saturation), 1 / HILL_N);
 const MIN_VENOUS_PO2 = inverseHill(0.15);
 const MAX_VENOUS_PO2 = inverseHill(0.85);
@@ -724,7 +724,7 @@ const ACTIONS = {
     desc: '意识≤8 分、呼吸衰竭，或符合洗胃指征且需保护气道时插管。随后可调节机控频率、吸气流量和吸入氧浓度。',
     apply: (S) => {
       if (S.vent) { S.log.push(['操作', '已在机械通气中', 'warn']); return; }
-      if (allowsRiskyActions(S) || S.gcs <= 8 || S.rr < 8 || S.spo2 < 88 || (S.airwayResistance || 0) > 0.55 ||
+      if (allowsRiskyActions(S) || S.gcs <= 8 || S.rr < 8 || (Number.isFinite(S.spo2) && S.spo2 < 88) || (S.airwayResistance || 0) > 0.55 ||
           (hasPulse(S) && lavageAssessment(S).status === 'airway')) {
         recordProcedureStimulus(S, '插管');
         S.vent = 1;
@@ -1068,6 +1068,11 @@ function restorePatient(S, saved = S) {
   const legacyDrugSeizure = hasPrimarySeizure ? 0 : S.seizure || 0;
   const drugSeizure = Number.isFinite(saved.drugSeizure) ? saved.drugSeizure : legacyDrugSeizure;
   S.drugSeizure = clamp(drugSeizure, 0, S.seizure || 0);
+  if (S.tags?.includes('preeclampsia')) {
+    S.eclampticSeizure = clamp(saved.eclampticSeizure || 0, 0, (S.seizure || 0) - S.drugSeizure);
+    S.eclampsiaRisk = clamp(saved.eclampsiaRisk || 0, 0, 1);
+    S.lastEclampticSeizureAt = Number.isFinite(saved.lastEclampticSeizureAt) ? saved.lastEclampticSeizureAt : null;
+  }
   // 旧档的累计预警暴露没有当前器官损伤信息，从恢复后的生理状态开始推进。
   S.metabolicInjury = restoreMetabolicInjury(saved.metabolicInjury);
   restoreGastricIngestions(S, saved);
@@ -1189,7 +1194,7 @@ function create(caseId, identity = IDENTITY) {
   S.hb = S.rbcMass / S.vol;
   // 肺淤血病例在首帧即按通气肺的氧分压混合分流血，与随后每拍的氧合计算一致。
   S.endCapillaryPo2 = S.tags.includes('edema')
-    ? endCapillaryOxygenPressure(S, S.fio2 ?? 0.21, S.paco2)
+    ? endCapillaryOxygenPressure(S.fio2, S.paco2)
     : S.pao2;
   updateOxygenation(S, S.svo2);
   S.pcwp = computePcwp(S);
@@ -1295,15 +1300,17 @@ function applyDelta(S, key, d) {
     case 'seizure': {
       const previous = S.seizure || 0;
       S.seizure = clamp(previous + d, 0, 1);
-      if (S.drugSeizure > 0 && d < 0) {
-        S.drugSeizure = previous > 0 ? Math.min(S.drugSeizure, previous) * (S.seizure / previous) : 0;
+      if (d < 0 && previous > 0) {
+        const remaining = S.seizure / previous;
+        if (S.drugSeizure > 0) S.drugSeizure *= remaining;
+        if (S.eclampticSeizure > 0) S.eclampticSeizure *= remaining;
       }
       break;
     }
     case 'estrogen': S.estrogenExo = clamp((S.estrogenExo || 0) + d, -1, 1.5); break;
     case 'testosterone': S.testosteroneExo = clamp((S.testosteroneExo || 0) + d, -1, 1.5); break;
     case 'coag': S.coag = clamp((S.coag || 1) + d, 0.05, 2.0); break;
-    case 'pao2': S.endCapillaryPo2 = clamp(S.endCapillaryPo2 + d, 25, 640); break;
+    case 'pao2': S.endCapillaryPo2 = clamp(S.endCapillaryPo2 + d, 0, INSPIRED_DRY_GAS_PRESSURE); break;
     case 'cr':
       /* 肌酐不再被直接改写：nephrotoxin 通过降低肾清除表达（见 tick） */
       S.renalFactor = clamp((S.renalFactor || 1) * (1 - d / 400), 0.05, 1.5);
@@ -1337,6 +1344,8 @@ function computePcwp(S) {
 const ROOM_AIR_OBSERVATION = 5 * 60;
 const ROOM_AIR_OXYGEN = 0.21;
 const OXYGEN_MAX_FLOW = 60;
+const INSPIRED_DRY_GAS_PRESSURE = 713; // 海平面大气压减去 37℃ 的水蒸气分压，mmHg
+const BASE_OXYGEN_GRADIENT = 7;
 /* 游戏内撤除循环支持后的连续稳定观察窗口。 */
 const CIRCULATION_OBSERVATION = 15 * 60;
 const CIRCULATION_MIN_SYSTOLIC = 90;
@@ -1402,14 +1411,21 @@ function effectiveDeadSpace(S) {
   const obstruction = S.tags?.includes('asthma') ? S.asthmaResistance ?? S.airwayResistance ?? 0 : 0;
   const clot = S.tags?.includes('pe') ? S.clot ?? 0 : 0;
   const edema = Math.max(0, (S.lungWater ?? 0.12) - 0.25);
-  return clamp(Math.max(baseline, BASE_DEAD_SPACE + 0.40 * obstruction,
+  const diseaseDeadSpace = Math.max(baseline, BASE_DEAD_SPACE + 0.40 * obstruction,
     BASE_DEAD_SPACE + 0.35 * clot, BASE_DEAD_SPACE + 0.18 * edema,
-    BASE_DEAD_SPACE + 0.25 * (S.afePulmonaryLoad || 0)), BASE_DEAD_SPACE, 0.80);
+    BASE_DEAD_SPACE + 0.25 * (S.afePulmonaryLoad || 0));
+  // 慢性潴留合并急性气流阻塞时，高氧使缺氧性肺血管收缩减弱，增加无效通气。
+  // Aubier 等，PMID 6778278。系数用于游戏内将高氧风险集中在有慢阻肺证据的病例。
+  const oxygenDeadSpace = S.chronicPaco2 > 40
+    ? 0.10 * obstruction * clamp(((S.fio2 ?? ROOM_AIR_OXYGEN) - 0.30) / 0.70, 0, 1)
+    : 0;
+  return clamp(diseaseDeadSpace + oxygenDeadSpace, BASE_DEAD_SPACE, 0.80);
 }
 
-function endCapillaryOxygenPressure(S, fio2, co2, vdvt = effectiveDeadSpace(S)) {
-  const ventilationDeficit = 5 + 25 * (vdvt - BASE_DEAD_SPACE);
-  return clamp(fio2 * 713 - co2 / 0.8 - ventilationDeficit, 25, 640);
+function endCapillaryOxygenPressure(fio2, co2) {
+  // 完整肺泡气方程取 R=0.8。基础氧梯度按静息室内空气下的氧合校准。
+  const alveolarPo2 = fio2 * INSPIRED_DRY_GAS_PRESSURE - co2 * (fio2 + (1 - fio2) / 0.8);
+  return Math.max(0, alveolarPo2 - BASE_OXYGEN_GRADIENT);
 }
 
 function oxygenCapacity(S) {
@@ -1469,7 +1485,7 @@ function updateOxygenation(S, initialVenousSaturation = null) {
 }
 
 function roomAirSaturation(S, co2 = S.paco2) {
-  const pressure = endCapillaryOxygenPressure(S, 0.21, co2);
+  const pressure = endCapillaryOxygenPressure(ROOM_AIR_OXYGEN, co2);
   const capacity = oxygenCapacity(S);
   const capillaryContent = oxygenContent(pressure, capacity);
   const flow = ADVANCED.active(S, 'vaEcmo') ? nativeCardiacOutput(S) : S.co;
@@ -1810,6 +1826,20 @@ function bolusActivity(p, now) {
   return ramp * Math.exp(-Math.LN2 * age / Math.max(1, p.dur / 4.5));
 }
 
+function bolusReleased(start, duration, rate) {
+  return Math.exp(-rate * start) * -Math.expm1(-rate * duration);
+}
+
+function advanceNaloxone(S) {
+  for (const order of S.pk || []) {
+    const startsAt = order.antagonismStartsAt;
+    if (startsAt == null || startsAt > S.t + 1e-7) continue;
+    delete order.antagonismStartsAt;
+    S.naloxoneUntil = Math.max(S.naloxoneUntil ?? -1, startsAt + order.dur * 60);
+    S.log.push([fmt(startsAt), '纳洛酮拮抗阿片作用', 'good', startsAt, null, true]);
+  }
+}
+
 function flumazenilBlock(S) {
   let block = 0;
   for (const p of S.pk || []) if (p.id === 'flumazenil') block += p.scale * bolusActivity(p, S.t);
@@ -1913,16 +1943,21 @@ function infusionResponse(order, now) {
   return infusionActivity(age, duration, ke, infusionDeliveredMinutes(order)) / peak;
 }
 
+// 单次医嘱以本途径的参考剂量峰值为 1，保留不同剂量和重复暴露之间的差别。
+function drugOrderActivity(order, now) {
+  if (now < order.t || now > drugCourseEndsAt(order)) return 0;
+  const elapsed = (now - order.t) / 60;
+  const response = order.infusionMinutes ? infusionResponse(order, now) :
+    bolusEffectModifier(order, elapsed, (order.onset || 0) * 0.35, Math.LN2 / Math.max(1, order.dur / 4.5));
+  return order.scale * response;
+}
+
 function drugActivity(S, id, maxAge = Infinity, orderFilter = null) {
   let activity = 0;
-  for (const p of S.pk || []) {
-    if (p.id !== id || S.t - p.t >= maxAge * 60) continue;
-    if (orderFilter && !orderFilter(p)) continue;
-    const elapsed = (S.t - p.t) / 60;
-    if (elapsed < 0 || (!p.infusionMinutes && elapsed > p.dur * 1.8)) continue;
-    const response = p.infusionMinutes ? infusionResponse(p, S.t) :
-      bolusEffectModifier(p, elapsed, (p.onset || 0) * 0.35, Math.LN2 / Math.max(1, p.dur / 4.5));
-    activity += p.scale * response;
+  for (const order of S.pk || []) {
+    if (order.id !== id || S.t - order.t >= maxAge * 60) continue;
+    if (orderFilter && !orderFilter(order)) continue;
+    activity += drugOrderActivity(order, S.t);
   }
   return clamp(activity, 0, 1);
 }
@@ -2545,6 +2580,7 @@ function advancedDeviceAction(S, id, enable) {
     trackCirculationObservation(S);
   }
   if (id === 'crrt') S.akiObservation = null;
+  if (id === 'aorticBypass') ADVANCED.trackAorticStability(S, aorticPerfusionStable(S));
   if (before != null) {
     const restored = { eeg: '结束试撤，恢复采集', tpe: '继续置换' }[id] || '结束试撤，恢复原支持';
     const action = id === 'tpe' && enable === 'trial' ? '暂停置换'
@@ -2657,6 +2693,29 @@ function advanceDrugSeizure(S, drive, minutes) {
   S.seizure = primary + S.drugSeizure;
 }
 
+function advanceEclampticSeizure(S, dtMin) {
+  if (!S.tags.includes('preeclampsia')) return;
+  const magnesium = drugActivity(S, 'magnesium');
+  const postpartum = S.delivered ? clamp(1 - (S.t - (S.deliveryAt ?? 0)) / (30 * 60), 0, 1) : 1;
+  // 持续高压加重本病例的发作风险，分娩后风险在模拟观察期内逐渐回落。
+  const pressure = clamp(((S.map ?? 100) - 110) / 26, 0, 1);
+  const buildup = postpartum * pressure * (1 - 0.65 * magnesium) / 12;
+  const recovery = (1 - postpartum * pressure) / 90;
+  S.eclampsiaRisk = clamp((S.eclampsiaRisk || 0) + (buildup - recovery) * dtMin, 0, 1);
+
+  const previous = clamp(S.eclampticSeizure || 0, 0, S.seizure || 0);
+  const otherSeizure = (S.seizure || 0) - previous;
+  let current = Math.max(0, previous - (0.18 + 0.24 * magnesium) * dtMin);
+  if (S.eclampsiaRisk >= 1 && current <= 0.15) {
+    current = 0.85;
+    S.eclampsiaRisk = 0;
+    S.lastEclampticSeizureAt = S.t;
+    note(S, 'eclamptic-seizure', '患者出现全身抽搐，请立即复评气道和循环', 'crit');
+  }
+  S.eclampticSeizure = Math.min(current, 1 - otherSeizure);
+  S.seizure = otherSeizure + S.eclampticSeizure;
+}
+
 function applyAdverseEffects(S, exposures, changes, minutes) {
   const absorbed = 1 - Math.exp(-minutes / ADVERSE_EFFECT_RESPONSE_MINUTES);
   let seizureDrive = 0;
@@ -2758,7 +2817,6 @@ function give(S, drugId, dose, route, bill = true) {
       if (s.id === 'nacetylcysteine' && !infusionMinutes) S.tox.apap = 0;
       if (s.id === 'organophosphate') S.tox.op += d;
       if (s.id === 'pralidoxime' && !infusionMinutes) S.tox.op = Math.max(0, S.tox.op - d * 2);
-      if (s.id === 'atropine' && S.tox.op > 0) S.tox.op = Math.max(0, S.tox.op - d);
       if (infusionMinutes) logInfusionStart(S, order);
       else {
         const label = `给予 ${s.n} ${d}${s.unit}（${route || s.route || '静推'}${s.id === 'ketamine' ? '，共 ' + r1(d * S.patient.weight) + ' mg' : ''}）`;
@@ -2777,11 +2835,8 @@ function give(S, drugId, dose, route, bill = true) {
       }
       if (s.id === 'naloxone') {
         S.naloxoneGiven = true;
-        /* 纳洛酮半衰期短：只拮抗 45 分钟，之后呼吸抑制重新出现（所以需要重复给药）
-           —— 替代原来直接把 mod.rr / mod.gcs 写死加回来的做法 */
-        S.naloxoneUntil = S.t + 45 * 60;
         S.lastNaloxoneAt = S.t;
-        S.log.push([fmt(S.t), '纳洛酮拮抗阿片作用', 'good']);
+        order.antagonismStartsAt = S.t + on * 60;
       }
       CARDIAC_EMERGENCIES?.medication(S, s.id, d, { restoreSinusRhythm, refreshCardiacCirculation, fmt, deductActionScore });
       if (S.lastGiven !== undefined) S.lastGiven = s.id;
@@ -3105,20 +3160,34 @@ function advanceReexpansionEdema(S, dtMin) {
 
 function tick(S, dtSec) {
   if (!S.running || !Number.isFinite(dtSec) || dtSec <= 0) return S;
-  const endsAt = S.vascularAccess?.attempt?.endsAt;
-  if (!Number.isFinite(endsAt) || endsAt > S.t + dtSec + 1e-7) return advanceAcrossTpeEnd(S, dtSec);
-  const beforeAccess = clamp(endsAt - S.t, 0, dtSec);
-  if (beforeAccess > 1e-7) advanceAcrossTpeEnd(S, beforeAccess);
-  if (S.running) completeAccess(S, Math.max(S.t, endsAt));
-  const remaining = dtSec - beforeAccess;
-  return remaining > 1e-7 ? advanceAcrossTpeEnd(S, remaining) : S;
+  if (PE_INTERVENTION.active(S)) {
+    const beforeInterventionEnd = S.peIntervention.dueAt - S.t;
+    if (beforeInterventionEnd <= 1e-7) PE_INTERVENTION.advance(S, resolveProcedure);
+    else if (beforeInterventionEnd < dtSec - 1e-7) {
+      advanceAcrossAccessEnd(S, beforeInterventionEnd);
+      return advanceAcrossAccessEnd(S, dtSec - beforeInterventionEnd);
+    }
+  }
+  return advanceAcrossAccessEnd(S, dtSec);
 }
 
-function advanceAcrossTpeEnd(S, dtSec) {
-  const remaining = ADVANCED.tpeRemainingSeconds(S);
-  if (remaining >= dtSec) return advancePhysiology(S, dtSec);
-  if (remaining > 0) advancePhysiology(S, remaining);
-  return advancePhysiology(S, dtSec - remaining);
+function advanceAcrossAccessEnd(S, dtSec) {
+  if (!S.running) return S;
+  const endsAt = S.vascularAccess?.attempt?.endsAt;
+  if (!Number.isFinite(endsAt) || endsAt > S.t + dtSec + 1e-7) return advanceAcrossDeviceEvents(S, dtSec);
+  const beforeAccess = clamp(endsAt - S.t, 0, dtSec);
+  if (beforeAccess > 1e-7) advanceAcrossDeviceEvents(S, beforeAccess);
+  if (S.running) completeAccess(S, Math.max(S.t, endsAt));
+  const remaining = dtSec - beforeAccess;
+  return remaining > 1e-7 ? advanceAcrossDeviceEvents(S, remaining) : S;
+}
+
+function advanceAcrossDeviceEvents(S, dtSec) {
+  if (!S.running || S.t + dtSec === S.t) return S;
+  const remaining = Math.min(ADVANCED.tpeRemainingSeconds(S), ADVANCED.aorticTargetRemaining(S));
+  if (!(remaining > 0 && remaining < dtSec - 1e-7) || S.t + remaining === S.t) return advancePhysiology(S, dtSec);
+  advancePhysiology(S, remaining);
+  return advanceAcrossDeviceEvents(S, dtSec - remaining);
 }
 
 function advanceTpeSupport(previous, halfLife, fullCourse, delivered, seconds) {
@@ -3188,11 +3257,22 @@ function advancePhysiology(S, dtSec) {
   advanceGastricIngestions(S, previousTime, dtSec);
   const benzoAvailable = 1 - flumazenilBlock(S);
   const benzoF = Math.min(1, (tox.benzo || 0) / 12) * benzoAvailable;
-  const opF = Math.min(1, (tox.op || 0) / 5);
+  const opF = clamp((tox.op || 0) / 5, 0, 1);
+  const atropineBlock = opF > 0 ? drugActivity(S, 'atropine') : 0;
+  const opCase = S.tags.includes('op');
+  if (!opCase && (opF > 0 || S.opExposureActive)) {
+    // 摄入和旧档的 `tox.op` 表示残余酶抑制。症状随阿托品浓度变化。
+    S.opExposureActive = opF > 0;
+    S.acheActivity = 1 - opF;
+    S.muscarinicBlock = atropineBlock;
+    S.cholinergic = opF * (1 - atropineBlock);
+    S.shuntSrc.op = 0.30 * S.cholinergic;
+  }
+  const additionalMuscarinicLoad = opCase ? opF * (1 - atropineBlock) : 0;
   if (root.TRAITS) root.TRAITS.tick(S, dtMin);
   const tm = root.TRAITS ? root.TRAITS.modifiers(S) : { svr: 0, rr: 0, spo2: 0, hr: 0 };
-  const toxHr = -(benzoF * 10) - (opF * 22) + (tm.hr || 0);
-  const toxRr = -(benzoF * 7) + (opF * 4);
+  const toxHr = -(benzoF * 10) - (additionalMuscarinicLoad * 22) + (tm.hr || 0);
+  const toxRr = -(benzoF * 7) + (additionalMuscarinicLoad * 4);
   const toxGcs = -(benzoF * 9) - (opF * 5);
   const envHr = (env.heat ? 6 : 0) + (env.cold ? 7 : 0) + (env.exercise ? 20 : 0) - (env.sleep ? 8 : 0);
   const envRr = (env.exercise ? 7 : 0) + (env.heat ? 3 : 0) + (tm.rr || 0);
@@ -3211,7 +3291,8 @@ function advancePhysiology(S, dtSec) {
   let clopidogrelDelta = 0;
   let opioidTone = 0;
   let arrestEpinephrine = 0;
-  const opioidAntagonized = S.t < (S.naloxoneUntil || -1);
+  advanceNaloxone(S);
+  const opioidAntagonized = S.t < (S.naloxoneUntil ?? -1);
   const concOf = {};   /* 药名 → 当前有效浓度，供相互作用按 PK 时程缩放 */
   const adverseExposures = new Map();
   S.thyroidReplacement = 0;
@@ -3246,6 +3327,7 @@ function advancePhysiology(S, dtSec) {
   for (let i = S.pk.length - 1; i >= 0; i--) {
     const p = S.pk[i];
     const el = (S.t - p.t) / 60;                    // 给药后分钟数
+    const previousElapsed = (previousTime - p.t) / 60;
     const hl = Math.max(1, p.dur / 4.5);            // 疗程 ≈ 4.5 个半衰期
     const ke = Math.LN2 / hl;
     const lag = Math.max(0, p.onset || 0) * 0.35;   // 起效延迟
@@ -3253,7 +3335,6 @@ function advancePhysiology(S, dtSec) {
     const temporaryCoagulation = p.id === 'heparin' || p.id === 'alteplase' || p.id === 'protamine';
     const infusion = p.infusionMinutes;
     if (infusion) {
-      const previousElapsed = (previousTime - p.t) / 60;
       const finishedAt = p.t + infusion * 60;
       if (p.stoppedAt == null && previousTime < finishedAt && S.t >= finishedAt) {
         S.log.push([fmt(finishedAt), `${p.n} ${p.route || '泵入'}完成（${infusionDetails(p.dose, p.unit, infusion)}）`, 'good', finishedAt, null, true]);
@@ -3297,16 +3378,21 @@ function advancePhysiology(S, dtSec) {
       if (el > deliveredMinutes + p.dur * 1.8) S.pk.splice(i, 1);
       continue;
     }
-    if (el > p.dur * 1.8) { S.pk.splice(i, 1); continue; }
-    if (el < lag) continue;
-    const c = Math.exp(-ke * (el - lag));           // 归一化浓度
-    const rate = ke * c;                            // ∫rate dt = 1 → 总量守恒
+    const courseMinutes = p.dur * 1.8;
+    const activeAtStepEnd = el <= courseMinutes;
+    if (!activeAtStepEnd) S.pk.splice(i, 1);
+    if (el < lag || previousElapsed >= courseMinutes) continue;
+    // 累计效应只结算起效后且疗程内的交集，浓度与体征仍取步末时点。
+    const releaseStart = Math.max(0, previousElapsed - lag);
+    const releaseMinutes = Math.max(0, Math.min(el, courseMinutes) - lag - releaseStart);
+    const released = bolusReleased(releaseStart, releaseMinutes, ke);
     /* 「体征类」效应用平台型时程：输注期间维持（泵入/持续静滴），停药后按半衰期消退。
        替代原来"一给就指数衰减、10 分钟后效应基本消失"的写法——
        那是去甲肾上腺素 32 μg/min 只升 4 mmHg 的原因。 */
     // 纳洛酮通过专用拮抗状态起效；旧存档中的通用兴奋效应也不再叠加。
     if (p.id === 'naloxone' || (sub?.cls === '阿片' && opioidAntagonized)) continue;
-    const cMod = BENZODIAZEPINES.has(p.id) ? bolusActivity(p, S.t) * benzoAvailable : bolusEffectModifier(p, el, lag, ke);
+    const cMod = !activeAtStepEnd ? 0 : BENZODIAZEPINES.has(p.id)
+      ? bolusActivity(p, S.t) * benzoAvailable : bolusEffectModifier(p, el, lag, ke);
     concOf[p.n] = (concOf[p.n] || 0) + p.scale * cMod;
     if (THYROID_THERAPY.has(p.id)) {
       const activity = (S.thyroidTherapyActivity[p.id] || 0) + p.scale * cMod;
@@ -3317,8 +3403,8 @@ function advancePhysiology(S, dtSec) {
       arrestEpinephrine = Math.max(arrestEpinephrine, clamp(p.scale, 0, 1) * cMod);
     }
     /* 阿片类：记录当前最大的效应浓度（用于呼吸抑制深度） */
-    if (sub?.cls === '阿片') {
-      opioidTone = Math.max(opioidTone, p.scale * c);
+    if (activeAtStepEnd && sub?.cls === '阿片') {
+      opioidTone = Math.max(opioidTone, p.scale * Math.exp(-ke * (el - lag)));
     }
     recordAdverseExposure(adverseExposures, sub, p.scale * cMod);
     for (const key in p.eff) {
@@ -3343,13 +3429,12 @@ function advancePhysiology(S, dtSec) {
         /* 钠在 ECF 内 15–20 min 就完成分布：用更快的速率投递，
            否则 3% 高渗盐水要 2 小时才把血钠抬起来（与临床不符） */
         const keNa = Math.LN2 / 4;
-        const rNa = keNa * Math.exp(-keNa * Math.max(0, el - lag));
-        applyDelta(S, 'na', p.eff[key] * p.scale * rNa * dtMin);
+        applyDelta(S, 'na', p.eff[key] * p.scale * bolusReleased(releaseStart, releaseMinutes, keNa));
       } else if (key === 'estrogen' || key === 'testosterone') {
         /* 外源激素：按平台浓度在 30 分钟内累积到设定强度，之后维持（不是一次性注入） */
         applyDelta(S, key, p.eff[key] * p.scale * cMod * dtMin / 30);
       } else {
-        const delta = p.eff[key] * p.scale * rate * dtMin;
+        const delta = p.eff[key] * p.scale * released;
         if (key === 'coag' && p.id === 'clopidogrel') clopidogrelDelta += delta;
         else applyDelta(S, key, delta);
       }
@@ -3364,6 +3449,7 @@ function advancePhysiology(S, dtSec) {
   const inArrest = isArrest(S);
   if (S.tca > 0 && !S.tags.includes('tca')) S.tca *= Math.exp(-dtMin / 30);
   applyAdverseEffects(S, adverseExposures, drugMod, dtMin);
+  advanceEclampticSeizure(S, dtMin);
   /* 药物相互作用：体征随当前重叠浓度变化，其他效应按每段重叠暴露累计并封顶。 */
   try {
     if (root.SUBSTANCES) {
@@ -3571,6 +3657,7 @@ function advancePhysiology(S, dtSec) {
   for (const k in S.shuntSrc) shuntSum += S.shuntSrc[k];
   const oxygenationModifier = clamp(-((S.mod.spo2 || 0) + tm.spo2) * 0.018, -0.12, 0.25);
   S.shunt = clamp(shuntSum + oxygenationModifier, 0, 0.35);
+  if (!S.vent) updateOxygenSupply(S);
   /* 根据当前各病理负荷估算死腔，肺水回落时有效肺泡通气随之恢复。 */
   const vdvtEff = effectiveDeadSpace(S);
   S.vco2 = (200 * (1 + 0.22 * (S.infection || 0)) + 9 * Math.max(0, S.temp - 37)) * metabolicRate;
@@ -3583,16 +3670,16 @@ function advancePhysiology(S, dtSec) {
     const expiratoryTimeConstant = 0.45 + 2.6 * (S.airwayResistance || 0) ** 2;
     tidalVolume = settings.deliveredTidalVolume * -Math.expm1(-settings.expiratoryTime / expiratoryTimeConstant);
   }
-  const va = Math.max(0.35, tidalVolume * (1 - 0.40 * pleuralLoad) * (1 - vdvtEff) * S.rr / 1000);   // L/min
+  const alveolarVentilation = tidalVolume * (1 - 0.40 * pleuralLoad) * (1 - vdvtEff) * S.rr / 1000;
+  const va = Math.max(0.35, alveolarVentilation);   // L/min
   /* PaCO₂ = 0.863 × VCO₂(mL/min) / VA(L/min) —— 肺泡通气方程 */
   const nativePaco2 = 0.863 * S.vco2 / va;
   const sweep = ADVANCED.hasEcmo(S) ? 10 * ecmoGasExchangeFraction(S) * Math.min(S.co / 3, 1) : 0;
   const co2Exchange = sweep * Math.max(0, nativePaco2 - 38) / (va + sweep);
   const paco2T = clamp(nativePaco2 - co2Exchange, 10, 135);
   S.paco2 = lerp(S.paco2, paco2T, clamp(0.5 * dtMin, 0, 1));
-  if (!S.vent) updateOxygenSupply(S);
   /* 通气肺毛细血管先响应 FiO₂；与分流血按氧含量混合后，再求动脉 PaO₂ 和 SaO₂。 */
-  const capillaryTarget = endCapillaryOxygenPressure(S, S.fio2 ?? 0.21, S.paco2, vdvtEff);
+  const capillaryTarget = endCapillaryOxygenPressure(S.fio2, S.paco2);
   S.endCapillaryPo2 = lerp(S.endCapillaryPo2, capillaryTarget, clamp(0.5 * dtMin, 0, 1));
   updateOxygenation(S);
 
@@ -3838,12 +3925,14 @@ function advancePhysiology(S, dtSec) {
   }
 
   /* ---------- 14. 氧输送 DO₂：贫血 / 低氧 / 休克 的统一死亡通路 ---------- */
-  updateCirculation(S);
-  /* 自然半衰期约 4–5 h；吸高浓度氧可缩短到 ~1 h */
   if ((S.coHb || 0) > 0) {
-    const kCo = ((S.fio2 || 0.21) > 0.9) ? Math.LN2 / 45 : Math.LN2 / 360;   // 室气 6 h / 纯氧 90 min
-    S.coHb = Math.max(0, S.coHb * Math.exp(-kCo * dtMin));
+    // 按实际 PaO₂ 在室气约 320 分钟、常压纯氧约 74 分钟之间插值清除速率。
+    // Weaver 等，PMID 10713010。低通气限制由呼气带走的一氧化碳。
+    const oxygenExposure = clamp((S.pao2 - 95) / (665 - 95), 0, 1);
+    const clearance = Math.LN2 * lerp(1 / 320, 1 / 74, oxygenExposure);
+    S.coHb *= Math.exp(-clearance * clamp(alveolarVentilation / 4, 0, 1) * dtMin);
   }
+  updateCirculation(S);
   S.vo2 = (250 * (1 + 0.20 * (S.infection || 0)) + 12 * Math.max(0, S.temp - 37)
         + (env.exercise ? 150 : 0)) * metabolicRate;
   S.do2Crit = 300 * (S.vo2 / 250);
@@ -4541,7 +4630,7 @@ function restoreCardiorespiratory(S, saved) {
 }
 
 function pulseOximetry(S) {
-  return hasPulse(S) ? Math.round(S.spo2) : null;
+  return hasPulse(S) && Number.isFinite(S.spo2) ? Math.round(S.spo2) : null;
 }
 
 function bp(S) {
@@ -4618,12 +4707,17 @@ function evaluateRhythm(S, dtMin) {
     if (S.tca > 0.45) riskPerMinute += (S.tca - 0.45) * 4;
     if (S.k < 2.6) riskPerMinute += (2.6 - S.k) * 0.275;
     if (S.do2 > 0 && S.do2 < 240) riskPerMinute += (240 - S.do2) / 240 * 0.275;
+    // 长 QT 叠加驱动沿用室颤风险积分。1 表示本途径的单次参考剂量峰值。
+    const qtLoad = clamp(((S.qtRisk || 0) - 1.25) / 0.75, 0, 1);
+    const qtRiskPerMinute = qtLoad > 0 ? 0.35 * qtLoad * (1 - 0.75 * drugActivity(S, 'magnesium')) : 0;
+    const qtPredominant = qtRiskPerMinute > 0 && qtRiskPerMinute >= riskPerMinute;
+    riskPerMinute += qtRiskPerMinute;
     riskPerMinute *= 1 + 0.75 * arrestMyocardialInjury(S);
     // 危险因素缓解后风险减退，持续的危险因素仍可再次诱发室颤。
     const recovery = -Math.expm1(-VF_RISK_RECOVERY_RATE * dtMin);
     S._vfRisk = (S._vfRisk || 0) * (1 - recovery) + riskPerMinute * recovery / VF_RISK_RECOVERY_RATE;
     S.ventricularEctopy = S.rhythm === 'sinus' && riskPerMinute > 0 && S._vfRisk >= 0.45 * VF_RISK_THRESHOLD;
-    if (S._vfRisk > VF_RISK_THRESHOLD) triggerVf(S);
+    if (S._vfRisk > VF_RISK_THRESHOLD) triggerVf(S, qtPredominant ? '长 QT 相关室性心律失常恶化为室颤，立即除颤' : undefined);
   } else if (S.rhythm === 'vf' || S.rhythm === 'pulseless_vt') {
     const previousRhythm = S.rhythm;
     const deficit = arrestPerfusionDeficit(S);
@@ -4633,6 +4727,7 @@ function evaluateRhythm(S, dtMin) {
     if (S._vfMin > 3.5) {
       S.rhythm = 'asystole'; S.asystoleAt = S.t;
       S.asystoleInsult = 0; S.roscMin = 0;
+      applyArrestPhysiology(S);
       note(S, 'asystole', previousRhythm === 'vf' ? '室颤退化为心静止' : '无脉性室速退化为心静止', 'bad');
     }
   }
@@ -4647,7 +4742,8 @@ function triggerVf(S, message = '室颤！立即除颤') {
 }
 
 function note(S, id, msg, lvl, newOccurrence = false) {
-  const monitorEvent = id === 'vf' || id === 'pea' || id === 'asystole' || id === 'rosc' || id === 'pulseless_vt' || id === 'arrest-perfusion-relapsed';
+  const monitorEvent = id === 'vf' || id === 'pea' || id === 'asystole' || id === 'rosc' || id === 'pulseless_vt' ||
+    id === 'arrest-perfusion-relapsed' || id === 'eclamptic-seizure';
   if (!newOccurrence && !monitorEvent && S.events.some(e => e.id === id && S.t - e.t < 600)) return;
   S.events.push({ id, t: S.t, msg, lvl: lvl || 'info' });
   S.log.push([fmt(S.t), msg, lvl === 'crit' || lvl === 'bad' ? 'bad' : 'warn', S.t, null, monitorEvent]);
@@ -5022,15 +5118,14 @@ function conditionReviewChange(S, baseline) {
 function lungFindings(S) {
   const sounds = [];
   const cholinergic = (1 - (S.acheActivity ?? 1)) * (1 - (S.muscarinicBlock ?? 0));
-  const airway = S.airwayResistance || 0;
-  const inhalationInjury = S.tags?.includes('burn');
+  const { upper, lower } = DIAGNOSTICS.airwayFindings(S);
   const congestion = DIAGNOSTICS.pulmonaryCongestionGrade(S.lungWater);
   if (congestion) sounds.push(['', '肺底少量湿啰音', '双肺中下部湿啰音', '多肺区较多湿啰音'][congestion]);
   if (cholinergic >= 0.25) sounds.push('痰鸣音');
-  if ((!inhalationInjury || S.tags?.includes('asthma')) && airway >= 0.30) {
-    sounds.push(airway >= 0.65 ? '广泛哮鸣音' : '散在哮鸣音');
+  if (lower >= 0.30) {
+    sounds.push(lower >= 0.65 ? '广泛哮鸣音' : '散在哮鸣音');
   }
-  const breathSound = (S.rr < 8 || (!S.vent && inhalationInjury && airway >= 0.55)) ? '呼吸音减弱' : '呼吸音可闻';
+  const breathSound = (S.rr < 8 || (!S.vent && upper >= 0.55)) ? '呼吸音减弱' : '呼吸音可闻';
   const bilateral = sounds.length ? `${breathSound}，伴${sounds.join('、')}` : breathSound;
   /* 现有气胸病例设定为左侧，减压后残余气胸仍可使该侧呼吸音减弱。 */
   const left = S.tensionPTX >= 0.65 ? '呼吸音消失' : S.tensionPTX > 0 ? '呼吸音减弱' : bilateral;
@@ -5061,7 +5156,9 @@ function examine(S, type) {
   const exam = EXAMS[type];
   const generator = root.CASEGEN || (typeof module !== 'undefined' && module.exports ? require('./generator.js') : null);
   const report = appendReport(S, { type, kind: 'exam', name: exam.reportName || exam.name,
-    ...DIAGNOSTICS.bedside(S, type, { bp, hasPulse, bedsideMentalSigns, afeVisibleBleeding, vascularTone: generator?.vascularTone }),
+    ...DIAGNOSTICS.bedside(S, type, {
+      bp, hasPulse, arrestPerfusionInadequate, bedsideMentalSigns, afeVisibleBleeding, vascularTone: generator?.vascularTone,
+    }),
     sampledAt: S.t, reportedAt: S.t });
   if (type === 'central_pulse') {
     const present = !!report.values.centralPulse;
@@ -5404,7 +5501,7 @@ function finalScore(S) {
 }
 
 const API = {
-  MENTOR_DEDUCTION_POINTS, hasPulse, isArrest, DEFIB_ENERGIES, setDefibEnergy, defibChargeSeconds, defibChargeStart, defibChargeRemaining,
+  MENTOR_DEDUCTION_POINTS, hasPulse, isArrest, arrestPerfusionInadequate, arrestSupportPrompt, DEFIB_ENERGIES, setDefibEnergy, defibChargeSeconds, defibChargeStart, defibChargeRemaining,
   setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot,
               medicationOrder, orderMedication, accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,
@@ -5420,7 +5517,7 @@ const API = {
               EXAMS, EXAM_GROUPS, TEST_GROUPS, examine, reports, getReport, knownResults, craniotomyAssessment, ercpAssessment,
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
               computeMap, fmt, endCase, deathAttribution, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
-              benzodiazepineExposure, restoreBenzodiazepines, lavageAssessment, stopLavage, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, formattedBloodOrVolume, drugActivity, infusedDrugActivity: drugActivity,
+              benzodiazepineExposure, restoreBenzodiazepines, lavageAssessment, stopLavage, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, formattedBloodOrVolume, drugOrderActivity, drugActivity, infusedDrugActivity: drugActivity,
               stopInfusion, insulinActivity, triggerVf,
                pumpRate, pumpOrder, pumpEffect, pumpDelivery, pausePump, stopPump, finishPumps, finishCaseCare, drugPrice, restoreDrugCost,
                coagulation, heparinActivity, dicFactorDeficit, afeVisibleBleeding, activeCirculationSupport,

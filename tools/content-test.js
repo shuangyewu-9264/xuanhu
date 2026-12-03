@@ -289,8 +289,8 @@ const TREAT = {
     if (S._kclN < 4 && S.k < 3.8) { S._kclN++; E.give(S, 'kcl', 20); }
   },
   co(S) {
-    /* CO 中毒时脉搏血氧是"假正常"，不能靠 SpO₂ 决定撤氧 —— 看 COHb */
-    if ((S.coHb || 0) > 0.12) {
+    /* CO 中毒时按病例的 COHb 恢复门槛持续给氧，再评估室内空气。 */
+    if ((S.coHb || 0) > 0.10) {
       if (!(S.o2 || S.vent) || (S.fio2 || 0.21) < 0.9) E.ACTIONS.oxygen.apply(S);
       return;
     }
@@ -811,6 +811,16 @@ function checkBiliaryPancreatitis() {
   assert.equal(volumeReason(3.87), '有效循环血量 3.87 L，出院目标 ≥3.90 L');
   assert.equal(volumeReason(3.8999), '有效循环血量 略低于 3.90 L，出院目标 ≥3.90 L');
   assert.equal(volumeReason(3.90), undefined);
+  const urineReason = uo => E.dischargeCheck({ ...legacy, uo }).reasons.find(reason => reason.startsWith('尿量 ') && reason.includes('出院目标'));
+  assert.equal(urineReason(0.49999), '尿量 略低于 30 mL/h，出院目标 ≥30 mL/h');
+  assert.equal(urineReason(0.5), undefined);
+  const creatinineReason = cr => E.dischargeCheck({ ...legacy, cr }).reasons.find(reason => reason.startsWith('肌酐 ') && reason.includes('出院目标'));
+  assert.equal(creatinineReason(400.1), '肌酐 略高于 400 µmol/L，出院目标 ≤400 µmol/L');
+  assert.equal(creatinineReason(400), undefined);
+  const liverFailure = E.create(G.generate(2, 101, ['liverFailure']));
+  const coagReason = coag => E.dischargeCheck({ ...liverFailure, coag }).reasons.find(reason => reason.startsWith('凝血功能 '));
+  assert.equal(coagReason(0.699), '凝血功能 略低于 0.70，出院目标 ≥0.70');
+  assert.equal(coagReason(0.70), undefined);
   Object.assign(legacy, G.BASE, { ph: 7.4 });
   E.restoreDischargeObservation(legacy, legacy);
   const observation = E.dischargeCheck(legacy);

@@ -7,8 +7,6 @@ const { launchBrowser, gameUrl, enterWard } = require('./browser');
   const b = await launchBrowser();
   const p = await b.newPage({ viewport: { width: 1600, height: 1000 } });
   const errs = [];
-  /* 重症弹窗会挡住点击：每次操作前先关掉 */
-  const clearPopups = async () => { await p.evaluate(() => { document.getElementById('severePopup')?.remove(); }).catch(() => {}); };
 
   p.on('pageerror', e => errs.push('PAGEERR: ' + e.message));
   p.on('console', m => {
@@ -34,8 +32,6 @@ const { launchBrowser, gameUrl, enterWard } = require('./browser');
       if (window.__hideLobby) window.__hideLobby();
       const lb = document.getElementById('lobby');
       if (lb) { lb.style.display = 'none'; lb.classList.remove('on'); }
-      /* 重症弹窗会挡住点击 */
-      document.getElementById('severePopup')?.remove();
     });
     await p.waitForTimeout(150);
   }
@@ -65,7 +61,7 @@ const { launchBrowser, gameUrl, enterWard } = require('./browser');
         await p.waitForTimeout(250);
         visited.push(`menu#${i}`);
         await closeAll();
-        await clearPopups(); await p.click('#btnMenu');
+        await p.click('#btnMenu');
         await p.waitForTimeout(250);
       }
     }
@@ -73,7 +69,7 @@ const { launchBrowser, gameUrl, enterWard } = require('./browser');
   await closeAll();
 
   /* 3. 教程 5 页 */
-  await clearPopups(); await p.click('#btnMenu'); await p.waitForTimeout(250);
+  await p.click('#btnMenu'); await p.waitForTimeout(250);
   await p.evaluate(() => { const r = [...document.querySelectorAll('.drow')].find(x => x.textContent.includes('教程')); r && r.click(); });
   await p.waitForTimeout(400);
   for (let i = 0; i < 6; i++) {
@@ -84,7 +80,7 @@ const { launchBrowser, gameUrl, enterWard } = require('./browser');
   await closeAll();
 
   /* 4. 病例切换（会触发未结建档） */
-  await clearPopups(); await p.click('#btnMenu'); await p.waitForTimeout(250);
+  await p.click('#btnMenu'); await p.waitForTimeout(250);
   await p.evaluate(() => { const r = [...document.querySelectorAll('.drow')].find(x => x.textContent.includes('切换病例')); r && r.click(); });
   await p.waitForTimeout(400);
   const cases = await p.evaluate(() => [...document.querySelectorAll('#sheetList .drow')].length);

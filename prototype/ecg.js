@@ -53,6 +53,11 @@ function lowPotassiumEffect(k) {
   return unit((3.5 - (k ?? 4)) / 1.2);
 }
 
+function qrsWidening(patient) {
+  const paced = patient.rhythm === 'complete_block' && patient.paced;
+  return unit(Math.max(patient.qrsWide || 0, patient.tca || 0, paced ? 0.9 : 0, ((patient.k ?? 4) - 6.2) / 2.6));
+}
+
 // Effusion attenuates the signal. A large effusion can also alternate QRS amplitude.
 function effusionGain(load, beat) {
   const attenuation = 0.48 * unit(((load || 0) - 0.2) / 0.65);
@@ -74,7 +79,7 @@ function sinus(phase, interval, patient, rr = interval, previousEctopic = false,
   const highK = unit((potassium - 5.5) / 2.6);
   const lowK = lowPotassiumEffect(potassium);
   const digoxin = unit(patient.digoxinLoad || 0);
-  const wide = unit(Math.max(patient.qrsWide || 0, patient.tca || 0, paced ? 0.9 : 0, (potassium - 6.2) / 2.6));
+  const wide = qrsWidening(patient);
   const qrs = 1 + 1.6 * wide;
   const pr = Math.min(0.16 + 0.045 * highK + 0.09 * digoxin, 0.38 * rr);
   const rateScale = Math.sqrt(rr);
@@ -238,7 +243,7 @@ class EcgMonitor {
   }
 }
 root.EcgMonitor = EcgMonitor;
-const API = { calciumQtShift, qtShift, rhythmLabel, monitorRhythmLabel, canReadStSegment, lowPotassiumEffect, effusionGain, hasVentricularEctopy };
+const API = { calciumQtShift, qtShift, rhythmLabel, monitorRhythmLabel, canReadStSegment, qrsWidening, lowPotassiumEffect, effusionGain, hasVentricularEctopy };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.LIFE_ECG = API;
 })(globalThis);

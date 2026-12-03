@@ -68,22 +68,28 @@
     // 聊天转发可能带说明、标点或硬换行。只用校验通过的完整码。
     const start = starts[0];
     const candidate = start ? input.slice(start.index + start[0].length - start[1].length) : input;
-    const s = (candidate.match(/^[A-Za-z0-9_\s-]+/)?.[0] || '').replace(/\s+/g, '');
-    const version = s.startsWith('HX2-') ? V : s.startsWith('HX1-') ? 1 : null;
+    const prefix = candidate.match(/^H\s*X\s*([12])\s*-/);
+    const version = prefix ? Number(prefix[1]) : null;
     if (!version) return { ok: false, err: '请粘贴以 HX2- 或 HX1- 开头的会诊码' };
-    const body = s.slice(4);
-    const dash = body.lastIndexOf('-');
-    if (dash < 0) return { ok: false, err: '会诊码不完整，请从原消息重新复制整段会诊码。' };
-    const data = body.slice(0, dash);
-    const sum = body.slice(dash + 1);
-    if (check(data) !== sum) return { ok: false, err: '会诊码校验失败，可能在复制或发送时被截断。请让分享者重新发送完整会诊码。' };
-    try {
-      const obj = JSON.parse(b64.dec(data));
-      if (!obj || obj.v !== version) return { ok: false, err: '会诊码版本不支持' };
-      return { ok: true, data: obj };
-    } catch (e) {
-      return { ok: false, err: '会诊码解析失败' };
+    const body = candidate.slice(prefix[0].length).match(/^[A-Za-z0-9_\s-]+/)?.[0] || '';
+    let code = '';
+    for (const part of body.split(/\s+/)) {
+      code += part;
+      const dash = code.lastIndexOf('-');
+      if (dash < 0) continue;
+      const sum = code.slice(dash + 1);
+      const data = code.slice(0, dash);
+      if (!/^[a-z0-9]{1,4}$/.test(sum) || check(data) !== sum) continue;
+      try {
+        const obj = JSON.parse(b64.dec(data));
+        if (!obj || obj.v !== version) return { ok: false, err: '会诊码版本不支持' };
+        return { ok: true, data: obj };
+      } catch (e) {
+        return { ok: false, err: '会诊码解析失败' };
+      }
     }
+    if (!code.includes('-')) return { ok: false, err: '会诊码不完整，请从原消息重新复制整段会诊码。' };
+    return { ok: false, err: '会诊码校验失败，可能在复制或发送时被截断。请让分享者重新发送完整会诊码。' };
   }
 
   function shorten(str) {

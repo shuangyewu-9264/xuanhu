@@ -166,8 +166,9 @@ const RULES = {
       c:'输卵管破裂不会自己止血', d:'必须手术', s:'急诊腹腔镜/开腹止血（操作 → 急诊手术止血）' },
   ],
   preeclampsia: [
-    { id:'mgso4', when: S => S.svr > 24 || S.gcs < 15,
-      c:'血管痉挛与中枢兴奋', d:'硫酸镁解痉优先于降压', s:'硫酸镁 4 g 缓慢静推，维持 1 g/h' },
+    { id:'mgso4', when: S => (S.svr > 24 || S.gcs < 15) && !active(S, 'magnesium'),
+      c:'重度子痫前期有抽搐风险', d:'评估硫酸镁防治抽搐，同时控制严重高血压',
+      s:'在给药中选择硫酸镁静滴，复评呼吸、血压和床旁抽搐表现' },
     { id:'bp', when: S => (S.map || 100) > 120,
       c:'重度高血压有脑出血风险', d:'降压但要平稳', s:'拉贝洛尔或硝苯地平，避免血压骤降' },
     { id:'deliver', when: S => S.svr > 28,
@@ -322,7 +323,11 @@ const RULES = {
   ],
 
   asthma: [
-    { id:'o2', when: S => S.spo2 < 92 && !S.o2,
+    { id:'titrate_o2', when: S => S.chronicPaco2 > 40 && !hasTag(S, 'co') && !S.vent &&
+        (S.spo2 < 88 || (S.oxygenFlow > 0 && S.spo2 > 92)),
+      c:'慢阻肺合并二氧化碳潴留风险', d:'滴定供氧，并复查血气',
+      s:'初始可按 SpO₂ 88%–92% 调节流量，结合 PaCO₂、pH 和病情变化继续评估' },
+    { id:'o2', when: S => !(S.chronicPaco2 > 40) && S.spo2 < 92 && !S.o2,
       c:'低氧是当前最紧迫的问题',
       d:'先坐位给氧，把氧储备托住',
       s:'高流量吸氧 15 L/min' },
@@ -499,9 +504,16 @@ const RULES = {
 function hints(S) {
   const keys = (S.tags && S.tags.length) ? S.tags : [S.caseId];
   const list = [];
-  if (S.rhythm === 'asystole') {
-    list.push({ id:'asystole_cpr', c:'心静止，立即复苏',
-      d:'继续胸外按压并支持通气', s:'静推肾上腺素，同时处理可逆病因' });
+  if (root.LIFE?.isArrest(S)) {
+    const support = root.LIFE.arrestSupportPrompt(S);
+    if (S.rhythm === 'vf' || S.rhythm === 'pulseless_vt') {
+      const rhythm = S.rhythm === 'vf' ? '室颤' : '室速，立即核实中央脉搏';
+      return [{ id:'shockable_arrest', c:rhythm, d:'可电击的心脏骤停应尽早除颤',
+        s:`${support}并支持通气。初期电击后仍无自主循环时，结合复苏进程评估肾上腺素` }];
+    }
+    return [{ id:S.rhythm === 'asystole' ? 'asystole_cpr' : 'pea_cpr',
+      c:S.rhythm === 'asystole' ? '心静止，立即复苏' : '有组织电活动，立即核实中央脉搏',
+      d:`${support}并支持通气`, s:'确认心脏骤停后尽早给予肾上腺素，同时处理可逆病因' }];
   }
   for (const k of keys) {
     for (const r of (RULES[k] || [])) {
@@ -637,7 +649,7 @@ function evaluate(S, kind, id, payload) {
     }
     if (id === 'defib') {
       if (s.rhythm === 'vf' || s.rhythm === 'pulseless_vt') return say(true, '可电击的心脏骤停，除颤时机正确');
-      if (s.rhythm === 'asystole') return say(false, '心静止无需除颤，请继续按压、静推肾上腺素并处理可逆病因');
+      if (s.rhythm === 'asystole') return say(false, `心静止无需除颤，请${root.LIFE.arrestSupportPrompt(s)}，评估肾上腺素并处理可逆病因`);
       return say(false, '请确认心律和中央脉搏，评估电治疗指征');
     }
     if (id === 'dialysis') {
