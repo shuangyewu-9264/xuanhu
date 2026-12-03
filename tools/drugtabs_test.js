@@ -71,6 +71,57 @@ async function checkPediatricGlucose(browser) {
   }
 }
 
+async function checkAlcoholInteraction(browser) {
+  const page = await browser.newPage({ offline: true });
+  try {
+    await page.addInitScript(() => {
+      const frame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = callback => callback.name === 'loop' ? 0 : frame(callback);
+    });
+    await page.goto(gameUrl);
+    await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(7, 116), true, 7));
+    await page.locator('#admissionIntro').click();
+    const openItem = async (name, id) => {
+      await page.locator('#btnDrug').click();
+      await page.getByRole('searchbox', { name: '搜索全库' }).fill(name);
+      await page.locator(`#drugList [data-id="${id}"]`).click();
+    };
+    const warning = page.locator('[data-alcohol-warning]');
+    await openItem('头孢哌酮', 'cefoperazone');
+    assert.equal(await warning.count(), 0, '首诊时药卡应保留未问出的病史');
+    await page.locator('#sheetClose').click();
+    await page.locator('#btnAdmission').click();
+    await page.locator('#historySources').click();
+    const list = page.locator('#sheetList');
+    await list.getByText('患者自述', { exact: true }).click();
+    await list.getByText('用药与暴露', { exact: true }).click();
+    assert.match(await page.locator('#dKv').innerText(), /葡萄酒/);
+    await page.locator('#detailX').click();
+    await page.locator('#sheetClose').click();
+    await openItem('头孢哌酮', 'cefoperazone');
+    assert.match(await warning.innerText(), /近期.*饮酒/);
+    await page.getByRole('button', { name: '肌注', exact: true }).click();
+    await page.locator('#dGo').click();
+    await page.locator('#sheetClose').click();
+    await page.evaluate(() => {
+      const { E, S } = window.__LIFE_GAME;
+      for (let i = 0; i < 60; i++) {
+        E.tick(S, 10);
+        window.CASEGEN.step(S, 10, E);
+      }
+    });
+    await openItem('啤酒', 'beer');
+    assert.match(await warning.innerText(), /72 小时内用过头孢哌酮/);
+    await page.locator('#sheetClose').click();
+    await page.locator('#btnBody').click();
+    await list.getByRole('button', { name: /^床旁查体/ }).click();
+    await list.getByRole('button', { name: /^皮肤与伤口检查/ }).click();
+    assert.match(await page.locator('#dKv').innerText(), /潮红.*出汗/);
+  } finally {
+    await page.close();
+  }
+}
+
 async function main() {
   const browser = await launchBrowser();
   try {
@@ -120,7 +171,18 @@ async function main() {
     assert.equal(await catalog.locator('button.drow').count(), 1);
     assert.ok(await catalog.locator('[data-id="ceftriaxone"]').isVisible());
     await search.fill('先锋必');
-    assert.match(await catalog.innerText(), /头孢哌酮.*暂未收录/s);
+    const cefoperazone = catalog.locator('[data-id="cefoperazone"]');
+    assert.match(await cefoperazone.innerText(), /头孢哌酮/);
+    await cefoperazone.click();
+    assert.match(await page.locator('#dGo').innerText(), /静滴.*2\s*g.*30\s*分钟/);
+    assert.match(await page.locator('#sheetList').innerText(), /72 小时内避免饮酒/);
+    const intramuscular = page.getByRole('button', { name: '肌注', exact: true });
+    await intramuscular.click();
+    assert.equal(await intramuscular.getAttribute('aria-pressed'), 'true');
+    assert.match(await page.locator('#dGo').innerText(), /头孢哌酮.*1\s*g/);
+    await page.getByRole('button', { name: '返回药物列表' }).click();
+    await search.fill('泰能');
+    assert.match(await catalog.innerText(), /亚胺培南\/西司他丁.*暂未收录/s);
     await search.fill('');
     assert.ok(await atropine.isVisible());
     await page.getByRole('button', { name: '食物', exact: true }).click();
@@ -170,6 +232,7 @@ async function main() {
     assert.deepEqual(errors, []);
     console.log('药库分类、跨类搜索、返回列表，以及新药的泵入与静滴医嘱均通过。');
     await checkPediatricGlucose(browser);
+    await checkAlcoholInteraction(browser);
   } finally {
     await browser.close();
   }

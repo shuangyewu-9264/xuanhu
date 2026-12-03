@@ -6,6 +6,7 @@ const substances = require('../prototype/substances');
 const micro = require('../prototype/microbiology');
 const generator = require('../prototype/generator');
 const engine = require('../prototype/engine');
+const traits = require('../prototype/traits');
 
 const sites = {
   cystitis: ['bladder', ['urine_culture']],
@@ -62,13 +63,20 @@ assert.equal(pyelonephritis.microbiology.susceptibility.nitrofurantoin, 'S');
 assert.equal(micro.treatmentMultiplier(cystitis, 'nitrofurantoin', '口服'), 1);
 assert.equal(micro.treatmentMultiplier(pyelonephritis, 'nitrofurantoin', '口服'), 0);
 assert.equal(micro.treatmentMultiplier(pyelonephritis, 'ceftriaxone', '静滴'), 1);
+assert.equal(pyelonephritis.microbiology.susceptibility.cefoperazone, 'S');
+assert.ok(micro.treatmentMultiplier(pyelonephritis, 'cefoperazone', '静滴') >
+  micro.treatmentMultiplier(pyelonephritis, 'cefoperazone', '肌注'));
+assert.equal(micro.treatmentMultiplier(pyelonephritis, 'cefoperazone', '口服'), 0);
+assert.ok(micro.suggestions(pyelonephritis.microbiology, 'susceptibility').includes('cefoperazone'));
+assert.ok(traits.severeBetaLactamAllergens.has('cefoperazone'));
+assert.equal(substances.byId('cefoperazone').skinTest, undefined);
 assert.ok(!micro.suggestions(pyelonephritis.microbiology, 'susceptibility').includes('nitrofurantoin'));
 micro.progressInfection(cystitis, 12 * 60);
 assert.ok(cystitis.infection < 0.42, '半天后膀胱炎仍保持局部负荷');
 assert.ok(micro.systemicMultiplier(cystitis) < micro.systemicMultiplier(pyelonephritis));
 
 const flu = encounter('influenza', 10);
-for (const id of ['ceftriaxone', 'meropenem', 'acyclovir', 'fluconazole']) {
+for (const id of ['ceftriaxone', 'cefoperazone', 'meropenem', 'acyclovir', 'fluconazole']) {
   assert.equal(micro.treatmentMultiplier(flu, id), 0, `${id} 对流感的覆盖为零`);
 }
 assert.equal(micro.treatmentMultiplier(flu, 'oseltamivir', '口服'), 1);
@@ -85,6 +93,9 @@ assert.equal(micro.resistanceHistory({ caseId: 'pyelonephritis', seed: resistant
 assert.ok(seeds.some(seed => encounter('pyelonephritis', seed, 7).microbiology.susceptibility.ceftriaxone === 'S' &&
   micro.resistanceHistory({ caseId: 'pyelonephritis', seed, difficulty: 7 })), '既往抗菌药史不揭晓本株耐药');
 assert.equal(micro.treatmentMultiplier(resistantUrinary, 'ceftriaxone', '静滴'), 0);
+assert.equal(resistantUrinary.microbiology.susceptibility.cefoperazone, 'R');
+assert.equal(micro.treatmentMultiplier(resistantUrinary, 'cefoperazone', '静滴'), 0);
+assert.ok(!micro.suggestions(resistantUrinary.microbiology, 'susceptibility').includes('cefoperazone'));
 assert.equal(micro.treatmentMultiplier(resistantUrinary, 'meropenem', '静滴'), 1);
 assert.ok(micro.suggestions(resistantUrinary.microbiology, 'identified').includes('ceftriaxone'));
 assert.ok(!micro.suggestions(resistantUrinary.microbiology, 'susceptibility').includes('ceftriaxone'));
@@ -95,11 +106,23 @@ assert.ok(Number.isInteger(listeriaSeed));
 const listeria = encounter('bacterialMeningitis', listeriaSeed, 7);
 assert.ok(micro.suggestions(listeria.microbiology).includes('ampicillin'));
 assert.equal(micro.treatmentMultiplier(listeria, 'ceftriaxone', '静滴'), 0);
+assert.equal(micro.treatmentMultiplier(listeria, 'cefoperazone', '静滴'), 0);
 assert.equal(micro.treatmentMultiplier(listeria, 'ampicillin', '静滴'), 1);
 assert.equal(micro.treatmentMultiplier(listeria, 'amoxicillin', '口服'), 0);
 const youngMeningitis = micro.createProfile({ caseId: 'bacterialMeningitis', seed: listeriaSeed, difficulty: 7, age: 38 });
 assert.ok(!micro.suggestions(youngMeningitis).includes('ampicillin'));
 assert.equal(micro.treatmentMultiplier({ microbiology: youngMeningitis }, 'ceftriaxone', '肌注'), 0);
+
+for (const [S, expected] of [[pyelonephritis, 'S'], [resistantUrinary, 'R'], [listeria, 'R'], [flu, undefined]]) {
+  const saved = JSON.parse(JSON.stringify(S.microbiology));
+  delete saved.susceptibility.cefoperazone;
+  micro.restoreSusceptibility(saved);
+  assert.equal(saved.susceptibility.cefoperazone, expected);
+  assert.deepEqual(saved, S.microbiology);
+}
+const recorded = { organismId: 'ecoli', susceptibility: { ceftriaxone: 'S', cefoperazone: 'R' } };
+micro.restoreSusceptibility(recorded);
+assert.equal(recorded.susceptibility.cefoperazone, 'R');
 
 for (const [caseId, controlId, drug] of [
   ['skinAbscess', 'abscess_drainage', 'cefazolin'],
@@ -159,5 +182,6 @@ function clinicalUrinary(caseId, drug, dose, route) {
 assert.ok(clinicalUrinary('cystitis', 'nitrofurantoin', 100, '口服') < 0.10);
 assert.ok(clinicalUrinary('pyelonephritis', 'nitrofurantoin', 100, '口服') > 0.40);
 assert.ok(clinicalUrinary('pyelonephritis', 'ceftriaxone', 2, '静滴') < 0.18);
+assert.ok(clinicalUrinary('pyelonephritis', 'cefoperazone', 2, '静滴') < 0.18);
 
 console.log('微生物抗感染验证通过');

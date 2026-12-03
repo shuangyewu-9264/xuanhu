@@ -318,7 +318,9 @@ function bedside(S, type, E) {
       if (S.infection >= 0.5 && E.bp(S).map < 65) signs.push('四肢皮肤呈花斑');
       if (S.hepatotox >= 0.45 && withTag(S, 'liver')) signs.push('巩膜与皮肤黄染');
       if (S.myxedemaSeverity >= 0.45 && S.temp < 36) signs.push('面部浮肿，皮肤干冷');
-      if (cholinergic(S) >= 0.35 || S.glu < 3.9) signs.push('出汗');
+      const flushing = E.alcoholReaction(S).active;
+      if (flushing) signs.push('颜面及颈部潮红');
+      if (flushing || cholinergic(S) >= 0.35 || S.glu < 3.9) signs.push('出汗');
       if (S.temp >= 39) signs.push('皮肤热');
       rows = [row('皮色与湿度', signs.join('；') || '未见明显异常', signs.length > 0 && '异常'),
         row('外露皮肤', injuries.join('；') || '未见明显外露伤口', injuries.length > 0 && '异常')];
@@ -524,6 +526,7 @@ function targetedSample(S, type, sample, E) {
       else if (sample.cohb >= 2) result.flag = '需结合吸烟史';
       const rows = [row('标本与方法', '静脉全血 · 多波长共氧测定'), result];
       if (Number.isFinite(sample.fio2)) rows.push(row('采样时 FiO₂', `${rounded(sample.fio2 * 100)}%`));
+      if (sample.cohb > 25) rows.push(row('临床提示', '重度暴露需结合意识、心脏受累和酸中毒情况评估高压氧治疗。'));
       rows.push(row('判读参考', '不吸烟者 COHb ≥2%、吸烟者 >9% 提示一氧化碳暴露。'),
         row('解读提示', '结合症状、吸氧史和脱离暴露至采血的间隔判断。吸氧或延迟采血可使 COHb 降低，普通指夹血氧可显示正常。'));
       return rows;
@@ -548,9 +551,11 @@ function targetedSample(S, type, sample, E) {
     }
     case 'liver':
       return labRows(type, sample);
-    case 'digoxin_level':
-      sample.digoxinLevel = rounded(6.1 * (S.digoxinLoad || 0), 2);
-      return [...labRows(type, sample), row('检测范围', '结果为模拟游离浓度。Fab 治疗后的总地高辛可能受结合物影响。')];
+    case 'digoxin_level': {
+      const drugs = root.SUBSTANCES || require('./substances.js');
+      sample.digoxinLevel = rounded(drugs.digoxinLevel(S), 2);
+      return [...labRows(type, sample), row('检测范围', '结果为模拟游离浓度。近期给药需结合采样时间、心电图与血钾解读。Fab 治疗后的总地高辛可因结合物而升高。')];
+    }
     case 'methotrexate_level': {
       sample.mtxLevel = rounded(S.mtxLevel || 0, 2);
       const hours = S.mtxHoursAtArrival == null ? '记录中未提供输注时刻' : `约 ${rounded(S.mtxHoursAtArrival + S.t / 3600, 1)} 小时`;

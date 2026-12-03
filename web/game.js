@@ -15,7 +15,7 @@ const CASE_DIFFICULTIES = [
   ['极危', '三病理叠加 + 特殊体质'],
   ['噩梦', '三病理 + 双体质，交接线索有限'],
   ['急诊首诊', '常见病例，自主取证，有处置风险'],
-  ['专科首诊', '沿用首诊规则，可遇专科与罕见病'],
+  ['专科首诊', '基础病种仍可出现，另开放儿科、专科与罕见病例'],
 ];
 function validCaseDifficulty(difficulty) {
   return Number.isInteger(difficulty) && difficulty >= 1 && difficulty <= CASE_DIFFICULTIES.length;
@@ -1296,13 +1296,14 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
   const fmt = v => Number(v.toFixed(4)).toString();
   const configuration = rt => ({
     guide: E.medicationDoseGuide(patient, it.id, rt.r, dose),
+    interactionWarning: E.alcoholInteractionWarning(patient, it.id),
     infusion: ENDOCRINE_EMERGENCIES.adjustInfusionMinutes(patient, it.id, window.SUBSTANCES.infusionMinutesFor(rt, dose)),
   });
 
   const render = () => {
     if (!isCurrentPatient(patient)) return;
     const rt = routes[ri];
-    const { guide, infusion } = configuration(rt);
+    const { guide, infusion, interactionWarning } = configuration(rt);
     const reference = guide?.referenceDose || rt.d;
     const unavailable = guide?.unavailableReason;
     $('#sheetTitle').dataset.view = 'drug-config';
@@ -1353,6 +1354,7 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
           ${[0.5, 1, 2, 5].filter(f => !limit || reference * f <= hi).map(f => `<button type="button" class="pill" data-mul="${f}" style="cursor:pointer;${Math.abs(dose - reference * f) < 1e-6 ? 'font-weight:700;color:var(--accent)' : ''}">${f === 1 ? referenceLabel : f + '×'}</button>`).join('')}
         </div>
         ${warn ? `<div class="note" style="margin-bottom:10px;color:var(--accent);background:var(--danger-bg)">${warn}</div>` : ''}
+        ${interactionWarning ? `<div class="note" data-alcohol-warning role="status" style="margin-bottom:10px;background:var(--danger-bg)">${escapeHtml(interactionWarning)}</div>` : ''}
         <div class="note" style="margin-bottom:12px;font-size:11.5px">
           ${guide?.weightKg && !unavailable ? `<span data-weight-dose>${escapeHtml(guide.weightBasis || '体重')} ${fmt(guide.weightKg)} kg${guide.perKg != null ? ' · 参考 ' + fmt(guide.perKg) + ' ' + escapeHtml(guide.perKgUnit) : ''} · 本次${pump ? '泵速' : '总量'} ${fmt(guide.total)} ${escapeHtml(guide.totalUnit)}</span><br>` : ''}
           ${guide?.indication && guide.indication !== unavailable ? escapeHtml(guide.indication) + '<br>' : ''}
@@ -1448,7 +1450,8 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
         return;
       }
       const next = configuration(rt);
-      if (next.guide?.unavailableReason !== unavailable || next.guide?.indication !== guide?.indication || next.infusion !== infusion) {
+      if (next.guide?.unavailableReason !== unavailable || next.guide?.indication !== guide?.indication
+        || next.infusion !== infusion || next.interactionWarning !== interactionWarning) {
         const list = $('#sheetList');
         const position = list.scrollTop;
         const focusId = list.contains(document.activeElement) ? document.activeElement.id : '';
@@ -1928,7 +1931,8 @@ function openThrombectomy(patient) {
 function lavageOrderAssessment(patient) {
   const assessment = E.lavageAssessment(patient);
   if (!isEDIntake(patient) || assessment.charged || assessment.status === 'ended' ||
-      patient.intake?.known?.some(note => note.section === 'medications' && /^(?:同时)?(?:吞服|误服)/.test(note.text))) return assessment;
+      patient.intake?.known?.some(note => note.section === 'medications' && Number.isFinite(note.minutesBefore) &&
+        (note.kind === 'oralPoisonIngestion' || /^(?:同时)?(?:吞服|误服)/.test(note.text)))) return assessment;
   return { ok: false, status: 'history', reason: '请先核实是否吞服毒物及吞服时间。' };
 }
 
@@ -2020,7 +2024,7 @@ const ACTION_GROUPS = [
   ['procedures', '手术与介入', ['pci', 'craniotomy', 'delivery', 'aortic_replacement', 'tevar', 'pe_thrombectomy', 'ercp', 'abscess_drainage', 'ureteral_stent', 'nephrostomy']],
   ['support', '床旁支持', ['vascular_access', 'temperature', 'catheter', 'pause_admission_medication', 'hyponatremia_care']],
   ['advanced', '高级支持', []],
-  ['blood', '血液净化与中毒', ['dialysis', 'hemoperfusion', 'lavage']],
+  ['blood', '血液净化与中毒', ['dialysis', 'hemoperfusion', 'activated_charcoal', 'lavage']],
 ];
 const expandedActionGroups = new WeakMap();
 
@@ -2032,6 +2036,7 @@ function actionPanelState(patient) {
     accessAttempt: String(E.accessState(patient).attempt?.id ?? ''),
     ercpStatus: E.ACTIONS.ercp.visible(patient) ? E.ercpAssessment(patient).status : '',
     lavageStatus: lavageOrderAssessment(patient).status,
+    charcoalStatus: E.charcoalAssessment(patient).status,
   };
 }
 
@@ -2159,6 +2164,11 @@ function actionRow(patient, id, a) {
     const label = status === 'running' ? '进行中' : status === 'completed' ? '已完成' : '查看';
     return { n: a.name, tag: escapeHtml(reason), amt: label, run: () => openLavage(patient) };
   }
+  if (id === 'activated_charcoal') {
+    const { ok, reason } = E.charcoalAssessment(patient);
+    return { n: a.name, tag: escapeHtml(reason), amt: ok ? money(a.cost) : '—', disabled: !ok,
+      run: () => performAction(id, a) };
+  }
   if (id === 'dialysis' && patient.dialysisUntil > patient.t) return {
     n: a.name, tag: '进行中 · 预计 ' + caseTime(patient.dialysisUntil) + ' 结束', amt: '提前终止',
     run: () => confirmStopDialysis(patient),
@@ -2230,7 +2240,7 @@ function performAction(id, a) {
   const judged = judge(result[2] === 'good' && !result[6] ? assessment : null, result, patient);
   if (ed) {
     const visibleResult = ['defib', 'cpr', 'oxygen', 'oxygen_off', 'intubate', 'extubate', 'pace', 'catheter', 'craniotomy', 'dialysis', 'ercp',
-      'valsalva', 'cardioversion', 'lavage', 'endoscopy', ...VARICEAL_ENDOSCOPY_ACTIONS].includes(id) ||
+      'valsalva', 'cardioversion', 'lavage', 'activated_charcoal', 'endoscopy', ...VARICEAL_ENDOSCOPY_ACTIONS].includes(id) ||
       (id === 'pci' && hasCoronaryEcgEvidence(patient));
     const documented = result[4] && E.getReport(patient, result[4])?.kind === 'procedure';
     const message = visibleResult || documented || result[2] === 'good' ? result[1] : `${a.name} · 处置回执请结合床旁情况复评`;
@@ -2840,6 +2850,7 @@ function loadGame() {
       }
       const cas = base.cas;
       const st = Object.assign(base, item.s, { cas });
+      window.MICROBIOLOGY.restoreSusceptibility(st.microbiology);
       syncPatientInsurance(st);
       E.restorePatient(st, item.s);
       E.restoreDrugCost(st, item.s);
@@ -4035,11 +4046,19 @@ function dispositionNote(st) {
   if (st.reperfused && tags.some(tag => ['stemi', 'nstemi', 'inferiorRvMi'].includes(tag))) {
     return '冠脉再通，转入心脏监护病房';
   }
+  if (tags.includes('apap')) return '急诊阶段结束，住院继续评估肝损伤与解毒疗程';
+  if (tags.includes('mtxDelayed')) return '急诊阶段结束，住院继续药物救援与浓度监测';
 }
 
 function isPracticeRecord(record) {
   return record.练习分 != null || record.设置?.usedGuidanceLevels?.includes('learning') ||
     record.设置?.admission?.level === 'learning' || record.设置?.level === 'learning';
+}
+
+function diseaseTierLabel(cas) {
+  const label = { 1: '一级病', 2: '二级病', 3: '三级病' }[cas?.tier];
+  if (!label) return undefined;
+  return cas.cases?.length > 1 ? label + '（组合中最高）' : label;
 }
 
 function archiveCase(st, wardCount) {
@@ -4108,6 +4127,7 @@ function archiveCase(st, wardCount) {
     病例名: name,
     患者: st.patient.name,
     诊断: name,
+    病种分级: diseaseTierLabel(st.cas),
     热射病入院阶段: { early: '早期高热期', postCooling: '院前已降温，器官损伤期' }[st.heatstrokePresentation],
     结局: caseOutcomeLabel(st),
     结局说明: dispositionNote(st),
@@ -4175,7 +4195,7 @@ function caseSettingsRows(settings) {
     ['指导等级', selection('level', guidance)],
     ...(otherGuidance.length ? [['本局也使用过', otherGuidance.map(guidance).join('、')]] : []),
     ...(settings.usedMentorHelp ? [['带教帮助', '本局显示过提示或点评']] : []),
-    ['病例难度', difficulty ?? (settings.fixed ? '固定病例' : '未记录')],
+    ['接诊难度', difficulty ?? (settings.fixed ? '固定病例' : '未记录')],
     ...(settings.fixed && validCaseDifficulty(settings.intakeDifficulty)
       ? [['病历难度', caseDifficultyLabel(settings.intakeDifficulty)]] : []),
     ['现实模式', selection('realism', mode)],
@@ -4221,7 +4241,17 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
     if (!copy.done) nextCulture = Math.min(nextCulture, copy.readyAt);
   }
   cultureAddenda.sort((a, b) => a.reportedAt - b.reportedAt);
-  const summary = [['诊断', r.诊断 || r.病例名], ['住院用时', r.耗时 + ' 分钟'], ['诊疗费用', money(r.费用)]];
+  const summary = [['诊断', r.诊断 || r.病例名]];
+  let tier = r.病种分级;
+  if (!tier && r.会诊码) {
+    const source = window.SHARE?.parse(r.会诊码);
+    if (source?.ok && source.data.c === 'gen') {
+      const cas = window.SHARE.rebuild(source.data, E)?.cas;
+      if (cas?.name === r.病例名) tier = diseaseTierLabel(cas);
+    }
+  }
+  if (tier) summary.push(['病种分级', tier]);
+  summary.push(['住院用时', r.耗时 + ' 分钟'], ['诊疗费用', money(r.费用)]);
   if (r.热射病入院阶段) summary.push(['热射病入院阶段', r.热射病入院阶段]);
   if (r.药费 != null) summary.push([r.药费部分记录 ? '药费含血制品（更新后）' : '药费（含血液制品）', money(r.药费)]);
   if (r.设备费) summary.push(['器械费', money(r.设备费)],
@@ -4582,7 +4612,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.7';
+const APP_VERSION = '1.62.8';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5790,6 +5820,11 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.8', notes: [
+    '新增头孢哌酮。问诊可发现近期饮酒，院内饮酒也计入暴露；药卡提示联用风险，床旁可观察潮红、出汗与心率变化。',
+    '补齐酒精和镇静镇痛药对通气的联合作用，更新氟马西尼用药限制、地高辛浓度与解毒反馈。',
+    '重查中毒病例的首诊体征、胃肠去污、解毒带教和结案标准。符合条件的近期口服中毒可选择单次活性炭。',
+  ] },
   { v: '1.62.7', notes: [
     '培养单项报告会随阶段更新，低难度用药提示会核对回报时已记录的过敏资料。历史病历按入院前后排列培养记录。',
     '儿童结案按适龄呼吸频率判断。降钙联合治疗后按实际短效药效评估血钙反跳，给药页会随复用间隔和通路变化更新。',

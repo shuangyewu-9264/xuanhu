@@ -795,11 +795,17 @@ const ACTIONS = {
     desc: '仅用于少数近期严重口服中毒。先评估摄入时间、禁忌和气道保护，短程清除部分未吸收的胃内毒物。',
     apply: startLavage,
   },
+  activated_charcoal: {
+    name: '单次活性炭', cost: 45,
+    desc: '明确近期经口毒物且可被活性炭吸附时评估。先复苏并确认气道安全。',
+    apply: giveActivatedCharcoal,
+  },
   hemoperfusion: {
     name: '血液灌流', cost: 900,
-    desc: '通过吸附柱清除特定毒物。三环类抗抑郁药中毒不推荐血液灌流。',
+    desc: '通过吸附柱清除特定毒物。重度茶碱中毒优先血液透析，血透不可用时可考虑血液灌流。',
     apply: (S) => {
-      const reason = S.tca > 0 ? '三环类抗抑郁药中毒不推荐体外清除' : '当前无血液灌流指征';
+      const reason = severeTheophyllineToxicity(S) ? '重度茶碱中毒优先血液透析，请复评当前透析通路和血流动力学。'
+        : S.tca > 0 ? '三环类抗抑郁药中毒不推荐体外清除' : '当前无血液灌流指征';
       deductActionScore(S, 3, '血液灌流未启动：' + reason);
     },
   },
@@ -1049,7 +1055,7 @@ const ACTIONS = {
   },
   dialysis: {
     name: '血液透析', cost: 1800,
-    desc: '3 个模拟小时内清除钾、尿素和肌酐，逐步补碱并调节其他电解质，容量过多时进行超滤。',
+    desc: '在 3 个模拟小时内调节电解质与酸碱、清除小分子溶质。重度锂盐或茶碱中毒时可促进清除。',
     apply: (S) => {
       const reason = dialysisStartBlocker(S);
       if (reason) {
@@ -1280,6 +1286,7 @@ function restorePatient(S, saved = S) {
   S.metabolicInjury = restoreMetabolicInjury(saved.metabolicInjury);
   restoreGastricIngestions(S, saved);
   restoreCoagulation(S, saved);
+  restoreDigoxin(S, saved);
   restoreKetoneBurden(S);
   restoreDiagnosticReports(S);
 }
@@ -1328,7 +1335,7 @@ function create(caseId, identity = IDENTITY) {
     tpeBurdenRelief: 0,
     caProtectUntil: -1, dialysisUntil: -1, o2: 0, fio2: ROOM_AIR_OXYGEN, oxygenFlow: 0, mapBoost: 0,
     bleedStopped: false, cost: 0, drugCost: 0, drugCostPartial: false, events: [], arrests: 0, infection: 0,
-    coag: 1.0, coagulationKineticsVersion: 3, tox: { benzo: 0, op: 0, apap: 0 }, env: makeEnv(),
+    coag: 1.0, coagulationKineticsVersion: 3, digoxinKineticsVersion: 1, tox: { benzo: 0, op: 0, apap: 0 }, env: makeEnv(),
     tensionPTX: 0, pleuralCollapseSince: null, reExpand: 0,
     bleedPressDep: 0, externalBleed: false, coHb: 0, vent: 0,
     ventFlow: VENT_DEFAULT_FLOW, ventRate: VENT_DEFAULT_RATE, ventFio2: null,
@@ -1397,6 +1404,7 @@ function create(caseId, identity = IDENTITY) {
   S.tox = Object.assign({ benzo: 0, op: 0, apap: 0 }, C.init && C.init.tox || {});
   S.gastricIngestions = [];
   S.lavage = null;
+  S.charcoalAt = null;
 
   syncPatientFields(S);
   S.caseId = C.id;
@@ -1407,6 +1415,11 @@ function create(caseId, identity = IDENTITY) {
   if (C.init?.companionHypoglycemia) S.glu = C.init.glu;
   S.tags = C.tags || ({ hyperkalemia: ['highK'], dka: ['dka'], bleed: ['bleed'],
                         sepsis: ['sepsis'], opioid: ['opioid'] }[C.id] || []);
+  if (S.tags.includes('op')) {
+    S.opTox = 1 - S.acheActivity;
+    S.cholinergic = clamp(S.opTox * (1 - S.muscarinicBlock), 0, 1);
+    S.shuntSrc.op = 0.30 * S.cholinergic;
+  }
   MICRO.initialize(S);
   if (hasAmnioticFluidEmbolism(S)) advanceAfePulmonaryLoad(S);
   /* 红细胞质量由初始 Hb 反推：之后 hb = rbcMass / vol（失血先丢全血、补液才稀释） */
@@ -1454,6 +1467,11 @@ function create(caseId, identity = IDENTITY) {
     if (S.severeHypotensionSince != null) S.severeHypotensionSince = S.t;
     if (S.severeHypoxemiaSince != null) S.severeHypoxemiaSince = S.t;
   })();
+  if (S.tags.includes('op')) {
+    // 用首拍已计算的心输出量与氧耗回算胆碱能分流，避免首帧暂用基础流量。
+    updateOxygenation(S);
+    S.do2 = S.co * oxygenContent(S.pao2, oxygenCapacity(S));
+  }
   // The settling tick must not consume the residual amount declared at admission.
   S.gastricIngestions = normalizeGastricIngestions(C.init?.gastricIngestions, S.t, true);
 
@@ -1896,11 +1914,15 @@ function acetaminophenExposure(S) {
 
 const BENZODIAZEPINES = new Set(['diazepam', 'lorazepam', 'midazolam', 'clonazepam']);
 
+const EXCEPTIONAL_LAVAGE_VERSION = 19;
 const LAVAGE_WINDOW_SECONDS = 60 * 60;
 const LAVAGE_DURATION_SECONDS = 5 * 60;
 // At most 60% of any gastric reservoir can be rinsed during the shared course.
 const LAVAGE_REMOVAL_RATE = -Math.log(0.4) / LAVAGE_DURATION_SECONDS;
 const GASTRIC_RESIDUE_THRESHOLD = 0.005;
+const CHARCOAL_WINDOW_SECONDS = 4 * 3600;
+const CHARCOAL_BOUND_FRACTION = 0.60;
+const CHARCOAL_POISON_NAMES = { apap: '对乙酰氨基酚', tca: '阿米替林' };
 
 // Simulated gastric absorption rates and the systemic compartment each poison feeds.
 const GASTRIC_TOXINS = {
@@ -1924,7 +1946,8 @@ function normalizeGastricIngestions(entries, now, admission = false) {
     const ingestedAt = hasTiming ? declaredTime : null;
     const remaining = hasTiming && Number.isFinite(entry.remaining) ? Math.max(0, entry.remaining) : 0;
     const removed = !admission && Number.isFinite(entry.removed) ? Math.max(0, entry.removed) : 0;
-    ingestions.push({ id: entry.id, route: entry.route, ingestedAt, remaining, removed, contraindicated });
+    ingestions.push({ id: entry.id, route: entry.route, ingestedAt, remaining, removed, contraindicated,
+      ...(entry.lavageException === true ? { lavageException: true } : {}) });
   }
   return ingestions;
 }
@@ -1932,6 +1955,8 @@ function normalizeGastricIngestions(entries, now, admission = false) {
 function restoreGastricIngestions(S, saved) {
   // Older ward saves have no gastric compartment. Their current toxic burden is already in systemic state.
   S.gastricIngestions = normalizeGastricIngestions(saved.gastricIngestions, S.t);
+  S.charcoalAt = Number.isFinite(saved.charcoalAt) && saved.charcoalAt >= 0 && saved.charcoalAt <= S.t
+    ? saved.charcoalAt : null;
   const savedCourse = saved.lavage;
   S.lavage = null;
   if (!savedCourse || !S.gastricIngestions.length) return;
@@ -1956,13 +1981,20 @@ function lavageAssessment(S, now = S.t) {
   if (course?.finishedAt != null || elapsedSeconds >= LAVAGE_DURATION_SECONDS) {
     return result('completed', '本次去污已完成，继续复评中毒病情');
   }
+  if (S.charcoalAt != null) return result('decontaminated', '本次已给活性炭，继续复评，无需追加洗胃');
   const ingestions = S.gastricIngestions || [];
   if (ingestions.some(entry => entry.contraindicated)) return result('contraindicated', '摄入物存在洗胃禁忌');
+  if (S.bleedingSites?.bleed > 0 || S.bleedingSites?.[VARICEAL_BLEEDING.SITE] > 0) {
+    return result('contraindicated', '活动性上消化道出血，不能洗胃');
+  }
   if (!ingestions.length) return result('no-ingestion', '没有明确适合洗胃的口服中毒暴露');
   const recent = ingestions.filter(entry => now >= entry.ingestedAt && now < entry.ingestedAt + LAVAGE_WINDOW_SECONDS);
   if (!recent.length) return result('expired', '距口服摄入已超过本病例的洗胃时间窗');
   const targets = recent.filter(entry => entry.remaining >= GASTRIC_RESIDUE_THRESHOLD);
   if (!targets.length) return result('no-ingestion', '当前胃内无可有效清除的毒物残留');
+  if (S.genVersion >= EXCEPTIONAL_LAVAGE_VERSION && !charged && !targets.some(entry => entry.lavageException)) {
+    return result('not-indicated', '本次不具备洗胃的特殊适应证，可评估单次活性炭及支持治疗');
+  }
   if (!hasPulse(S) || (!S.vent && (S.gcs < 13 || S.rr < 10 || S.seizure > 0.2))) {
     return result('airway', '气道保护不足或循环未恢复，先处理误吸及复苏风险');
   }
@@ -1973,6 +2005,54 @@ function lavageAssessment(S, now = S.t) {
       remainingSeconds, completesAt: now + remainingSeconds };
   }
   return result('ready', previousStopAt === null ? '有近期严重口服暴露和胃内残留，可短程去污' : '仍有胃内残留，可继续原去污疗程');
+}
+
+function charcoalTargets(S, reports) {
+  return (S.gastricIngestions || []).filter(entry => Object.hasOwn(CHARCOAL_POISON_NAMES, entry.id) &&
+    S.t >= entry.ingestedAt && S.t - entry.ingestedAt < CHARCOAL_WINDOW_SECONDS &&
+    entry.remaining >= GASTRIC_RESIDUE_THRESHOLD && reports.some(note =>
+      note.minutesBefore * 60 === -entry.ingestedAt && note.text.includes(CHARCOAL_POISON_NAMES[entry.id])));
+}
+
+function documentedOralPoisonHistory(S) {
+  return (S.intake?.known || []).filter(note => note.section === 'medications' && Number.isFinite(note.minutesBefore) &&
+    (note.kind === 'oralPoisonIngestion' || note.kind === 'tricyclicExposure' || /^(?:同时)?(?:吞服|误服)/.test(note.text)));
+}
+
+function charcoalAssessment(S, reports = documentedOralPoisonHistory(S)) {
+  const result = (status, reason) => ({ ok: status === 'ready', status, reason });
+  if (!S.running || S.death || S.discharged || S.dischargeOutcome) return result('ended', '当前病例已结束');
+  if (S.charcoalAt != null) return result('completed', '已给单次活性炭，继续复评中毒病情');
+  if (S.lavage?.charged) return result('decontaminated', '已启动洗胃，继续复评已完成的胃肠去污');
+  if (!reports.length) {
+    return result('history', '请先核实摄入物、经口摄入途径和时间');
+  }
+  if (S.gastricIngestions?.some(entry => entry.contraindicated) || S.bleedingSites?.bleed > 0 ||
+      S.bleedingSites?.[VARICEAL_BLEEDING.SITE] > 0) return result('contraindicated', '本次暴露或胃肠状况不适合活性炭');
+  if (!charcoalTargets(S, reports).length) return result('no-target', '当前没有适合活性炭处理的近期经口暴露');
+  if (!hasPulse(S) || !(S.map >= 65 && S.spo2 >= 90)) return result('resuscitation', '优先处理氧合和循环，稳定后复评');
+  if (S.seizure > 0.2 || (!S.vent && !(S.gcs === 15 && S.rr >= 10))) {
+    return result('airway', '吞咽或气道保护不足，暂缓给活性炭');
+  }
+  return result('ready', S.vent ? '气道已保护，可经胃管给予单次活性炭' : '可给予单次口服活性炭');
+}
+
+function giveActivatedCharcoal(S) {
+  const reports = documentedOralPoisonHistory(S);
+  const assessment = charcoalAssessment(S, reports);
+  if (!assessment.ok) {
+    S.log.push(['操作', `活性炭暂缓：${assessment.reason}`, 'warn', S.t]);
+    return assessment;
+  }
+  for (const entry of charcoalTargets(S, reports)) {
+    const bound = entry.remaining * CHARCOAL_BOUND_FRACTION;
+    entry.remaining -= bound;
+    entry.removed += bound;
+  }
+  S.charcoalAt = S.t;
+  chargeProcedure(S, ACTIONS.activated_charcoal.cost, false);
+  S.log.push(['操作', '给予单次活性炭，吸附部分尚未吸收药物；继续复苏、解毒及监护', 'good', S.t]);
+  return charcoalAssessment(S);
 }
 
 function startLavage(S) {
@@ -2114,6 +2194,25 @@ function flumazenilBlock(S) {
   return Math.min(1, block);
 }
 
+function flumazenilBlocker(S) {
+  if (isArrest(S)) return '当前为心搏骤停，请继续复苏和通气支持。';
+  if (S.pk?.some(order => order.controlsCriticalNeurology && order.scale > 0 &&
+      S.t >= order.t && (S.t - order.t <= (order.onset || 1) * 60 || order.scale * bolusActivity(order, S.t) > 0.02))) {
+    return '苯二氮卓仍用于控制危及生命的神经系统情况，禁用氟马西尼。';
+  }
+  if (convulsionSigns(S)) return '目前可见抽搐或肢体抽动，使用氟马西尼可能加重发作。';
+  if (S.qrsWide >= 0.55 || S.rhythm === 'monomorphic_vt' || S.rhythm === 'complete_block') {
+    return '当前 QRS 或心律明显异常，使用氟马西尼可能诱发抽搐或严重心律失常。';
+  }
+  const suspectedTricyclic = S.intake?.known?.some(fact => fact.section === 'medications' &&
+    (fact.kind === 'tricyclicExposure' || fact.kind === 'possibleTricyclicExposure' ||
+      /^(?:(?:同时)?(?:吞服|误服).*阿米替林|急救人员在现场发现打开的阿米替林药盒)/.test(fact.text)));
+  if (suspectedTricyclic && (S.qrsWide >= 0.25 || S.gcs <= 10 || bp(S).map < 65)) {
+    return '三环类中毒线索伴传导、意识或循环异常，禁用氟马西尼。';
+  }
+  return null;
+}
+
 function benzodiazepineExposure(S) {
   let load = (S.tox?.benzo || 0) / 5; // Legacy admission exposure, separate from ward administrations.
   let barbiturate = false;
@@ -2211,13 +2310,53 @@ function infusionResponse(order, now) {
   return infusionActivity(age, duration, ke, infusionDeliveredMinutes(order)) / peak;
 }
 
+// Additional intermittent clearance in the simulation, separate from the underlying PK course.
+const DIALYZABLE_DRUG_HALF_LIFE_MINUTES = new Map([['lithium', 210], ['theophylline', 130]]);
+
+function dialyzableDrugInput(order) {
+  const duration = order.infusionMinutes || Math.max(1, (order.onset || 1) * 0.8);
+  return {
+    start: order.t + (order.infusionMinutes ? 0 : Math.max(0, order.onset || 0) * 0.35 * 60),
+    duration,
+    delivered: order.infusionMinutes ? infusionDeliveredMinutes(order) : duration,
+    ke: Math.LN2 / Math.max(1, order.dur / 4.5),
+  };
+}
+
+function dialysisRetention(order, now) {
+  const loss = order.dialyticLoss;
+  if (!loss || now < loss.t) return 1;
+  const input = dialyzableDrugInput(order);
+  const native = infusionActivity((now - input.start) / 60, input.duration, input.ke, input.delivered);
+  if (!(native > 0)) return 1;
+  const retainedLoss = loss.amount * Math.exp(-input.ke * (now - loss.t) / 60);
+  return clamp(1 - retainedLoss / native, 0, 1);
+}
+
+function advanceDialyticDrugClearance(order, from, to) {
+  const halfLife = DIALYZABLE_DRUG_HALF_LIFE_MINUTES.get(order.id);
+  if (!halfLife || !(to > from)) return;
+  const input = dialyzableDrugInput(order);
+  const uncoupledAtEnd = infusionActivity((to - input.start) / 60, input.duration, input.ke, input.delivered);
+  if (!(uncoupledAtEnd > 0)) return;
+  const externalKe = input.ke + Math.LN2 / halfLife;
+  const present = infusionActivity((from - input.start) / 60, input.duration, input.ke, input.delivered) * dialysisRetention(order, from);
+  const inputStart = Math.max(from, input.start);
+  const inputEnd = Math.min(to, input.start + input.delivered * 60);
+  const absorbed = Math.max(0, (inputEnd - inputStart) / 60);
+  const newAmount = absorbed > 0 ? infusionActivity((to - inputStart) / 60, input.duration, externalKe, absorbed) : 0;
+  const remaining = present * Math.exp(-externalKe * (to - from) / 60) + newAmount;
+  // Keep the retained loss separate. After dialysis, new input can raise activity again.
+  order.dialyticLoss = { t: to, amount: clamp(uncoupledAtEnd - remaining, 0, uncoupledAtEnd) };
+}
+
 // 单次医嘱以本途径的参考剂量峰值为 1，保留不同剂量和重复暴露之间的差别。
 function drugOrderActivity(order, now) {
   if (now < order.t || now > drugCourseEndsAt(order)) return 0;
   const elapsed = (now - order.t) / 60;
   const response = order.infusionMinutes ? infusionResponse(order, now) :
     bolusEffectModifier(order, elapsed, (order.onset || 0) * 0.35, Math.LN2 / Math.max(1, order.dur / 4.5));
-  return order.scale * response;
+  return order.scale * response * dialysisRetention(order, now);
 }
 
 function drugActivity(S, id, maxAge = Infinity, orderFilter = null) {
@@ -2228,6 +2367,15 @@ function drugActivity(S, id, maxAge = Infinity, orderFilter = null) {
     activity += drugOrderActivity(order, S.t);
   }
   return clamp(activity, 0, 1);
+}
+
+function severeTheophyllineToxicity(S) {
+  const clinicalToxicity = convulsionSigns(S) || ['monomorphic_vt', 'pulseless_vt', 'vf'].includes(S.rhythm) || bp(S).map < 60;
+  if (!clinicalToxicity) return false;
+  const threshold = root.SUBSTANCES?.byId('theophylline')?.adverse?.threshold ?? Infinity;
+  const exposure = (S.pk || []).reduce((activity, order) => order.id === 'theophylline'
+    ? activity + drugOrderActivity(order, S.t) : activity, 0);
+  return exposure > threshold;
 }
 
 const DELIVERY_EFFECTS = new Set(['vol', 'halfSaline', 'freeWater', 'hb', 'wbc', 'plt', 'coag',
@@ -2299,8 +2447,158 @@ function pumpActivity(pump, route, time) {
 }
 
 const INTERACTION_MIN_ACTIVITY = 0.02;
+const ALCOHOL_REACTION_EVENT = 'alcohol-interaction';
+const ALCOHOL_REACTION_THRESHOLD = 0.18;
+const ALCOHOL_ABSORPTION_SECONDS = 20 * 60;
+const CEFOPERAZONE_ALCOHOL_WINDOW = 72 * 3600;
+const CEFOPERAZONE_ALCOHOL_HALF_LIFE = 36 * 3600;
+const CEFOPERAZONE_REFERENCE_GRAMS = 2;
+const alcoholOrderIndex = new WeakMap();
+
+function alcoholOrders(S) {
+  const given = S.given;
+  let index = alcoholOrderIndex.get(S);
+  if (!index || index.given !== given || index.length > (given?.length ?? 0)) {
+    index = { given, length: 0, cefoperazone: [], drinks: [], ethanolProfiles: [] };
+    alcoholOrderIndex.set(S, index);
+  }
+  // The chart saves the original orders. Index each appended record once per bed.
+  while (index.length < given?.length) {
+    const order = given[index.length++];
+    if (!(Number.isFinite(order.t) && Number.isFinite(order.d) && order.d > 0)) continue;
+    if (order.id === 'cefoperazone' && (order.route === '静滴' || order.route === '肌注')) {
+      index.cefoperazone.push(order);
+    } else if (order.route === '口服') {
+      const grams = root.SUBSTANCES?.byId(order.id)?.ethanolGrams;
+      if (grams > 0) {
+        index.drinks.push({ t: order.t, grams: grams * order.d });
+        index.ethanolProfiles.length = 0;
+      }
+    }
+  }
+  return index;
+}
+
+function ethanolProfile(drinks, admission, clearance) {
+  const changes = [];
+  if (Number.isFinite(admission?.grams) && admission.grams > 0 &&
+      Number.isFinite(admission.minutesBeforeArrival) && admission.minutesBeforeArrival >= 0) {
+    const t = -admission.minutesBeforeArrival * 60;
+    changes.push([t, admission.grams], [t + ALCOHOL_ABSORPTION_SECONDS, -admission.grams]);
+  }
+  for (const { t, grams } of drinks) {
+    changes.push([t, grams], [t + ALCOHOL_ABSORPTION_SECONDS, -grams]);
+  }
+  changes.sort(([a], [b]) => a - b);
+  // Uniform absorption over a short interval and joint clearance of all drinks.
+  let remaining = 0, absorbingGrams = 0, previous = changes[0]?.[0] ?? 0;
+  return changes.map(([t, delta]) => {
+    remaining = Math.max(0, remaining + (absorbingGrams / ALCOHOL_ABSORPTION_SECONDS - clearance) * (t - previous));
+    absorbingGrams += delta;
+    previous = t;
+    return { t, remaining, absorbingGrams };
+  });
+}
+
+function ethanolExposure(S, index, includeAdmission) {
+  const admission = includeAdmission ? S.cas?.alcoholExposure : null;
+  if (!admission && !index.drinks.length) return { concentration: 0, absorbing: false };
+  const slot = admission ? 1 : 0;
+  // The 0.15 g/L/h clearance is a population approximation (PMID 17936510).
+  const distributionLiters = 0.65 * dosingWeight(S.patient);
+  const clearance = 0.15 * distributionLiters / 3600;
+  let profile = index.ethanolProfiles[slot];
+  if (!profile || profile.distributionLiters !== distributionLiters || profile.admission !== admission) {
+    profile = { admission, distributionLiters, segments: ethanolProfile(index.drinks, admission, clearance) };
+    index.ethanolProfiles[slot] = profile;
+  }
+  for (let i = profile.segments.length - 1; i >= 0; i--) {
+    const { t, remaining, absorbingGrams } = profile.segments[i];
+    if (t > S.t) continue;
+    const available = Math.max(0, remaining + (absorbingGrams / ALCOHOL_ABSORPTION_SECONDS - clearance) * (S.t - t));
+    return { concentration: available / distributionLiters, absorbing: absorbingGrams > 1e-6 };
+  }
+  return { concentration: 0, absorbing: false };
+}
+
+function cefoperazoneAlcoholExposure(S, orders) {
+  let activity = 0;
+  let recentDose = false;
+  for (const order of orders) {
+    if (order.t > S.t) continue;
+    const progress = order.route === '静滴' && infusionProgress(S, order);
+    if (order.route === '静滴' && !progress) continue;
+    const delivered = progress ? progress.deliveredDose : order.d;
+    const lastDelivery = progress ? order.t + progress.elapsedMinutes * 60 : order.t;
+    const age = S.t - lastDelivery;
+    if (delivered <= 0 || age >= CEFOPERAZONE_ALCOHOL_WINDOW) continue;
+    recentDose = true;
+    const absorbed = progress ? 1 : clamp(age / (15 * 60), 0, 1);
+    // Model a waning susceptibility across the CEFOBID label's 72-hour window.
+    // This persists beyond the antibiotic's serum PK and scales with delivered dose.
+    activity += delivered / CEFOPERAZONE_REFERENCE_GRAMS * absorbed * Math.exp(-Math.LN2 * age / CEFOPERAZONE_ALCOHOL_HALF_LIFE);
+  }
+  return { activity: clamp(activity, 0, 1), recentDose };
+}
+
+function alcoholReaction(S, concentration) {
+  const index = alcoholOrders(S);
+  const { activity } = cefoperazoneAlcoholExposure(S, index.cefoperazone);
+  const ethanol = activity > 0 ? concentration ?? ethanolExposure(S, index, true).concentration : 0;
+  const severity = activity * clamp(ethanol / 0.45, 0, 1);
+  return { active: severity >= ALCOHOL_REACTION_THRESHOLD, severity };
+}
+
+function isAlcoholSedative(drug) {
+  return drug?.cls === '阿片' || BENZODIAZEPINES.has(drug?.id);
+}
+
+function hasKnownSedativeExposure(S) {
+  const knownAdmissionOpioid = S.intake?.known?.some(fact => fact.section === 'medications' &&
+    (fact.kind === 'morphineExposure' || /^患者回忆失去意识前用过吗啡/.test(fact.text)));
+  return (S.pk || []).some(order => {
+    const drug = root.SUBSTANCES?.byId(order.id);
+    if (!isAlcoholSedative(drug)) return false;
+    const administered = S.given?.some(record => record.id === order.id && record.t === order.t && record.cost > 0);
+    if (!administered && !(order.id === 'morphine' && knownAdmissionOpioid)) return false;
+    return hasInteractionExposure(S, drug.n);
+  });
+}
+
+function alcoholInteractionWarning(S, itemId) {
+  const item = root.SUBSTANCES?.byId(itemId);
+  const sedative = isAlcoholSedative(item);
+  const sedativeWarning = '乙醇和阿片类或苯二氮卓类药物合用可加重镇静及呼吸抑制。';
+  if (itemId === 'cefoperazone' || sedative) {
+    const knownAtAdmission = S.intake?.known?.some(fact => fact.kind === 'recentAlcoholExposure');
+    const { concentration, absorbing } = ethanolExposure(S, alcoholOrders(S), knownAtAdmission);
+    if (!(concentration > 0 || absorbing)) return '';
+    return sedative ? sedativeWarning : '患者近期有饮酒。使用头孢哌酮可引起双硫仑样反应。';
+  }
+  if (item?.ethanolGrams > 0) {
+    const warnings = [];
+    if (cefoperazoneAlcoholExposure(S, alcoholOrders(S).cefoperazone).recentDose) {
+      warnings.push('患者 72 小时内用过头孢哌酮。饮酒可引起双硫仑样反应。');
+    }
+    if (hasKnownSedativeExposure(S)) warnings.push(sedativeWarning);
+    return warnings.join(' ');
+  }
+  return '';
+}
+
+function applyAlcoholReaction(S, drugMod, ethanol) {
+  const { active, severity } = alcoholReaction(S, ethanol);
+  if (severity <= INTERACTION_MIN_ACTIVITY && S.alcoholReactionLogged) delete S.alcoholReactionLogged;
+  if (active && !S.alcoholReactionLogged) {
+    S.alcoholReactionLogged = true;
+    note(S, ALCOHOL_REACTION_EVENT, '患者出现面部潮红、出汗和不适，请复评心率和循环灌注。', 'warn', true);
+  }
+  drugMod.hr += 12 * severity;
+  drugMod.svr -= 7 * severity;
+}
 
 function hasInteractionExposure(S, name) {
+  if (name === '地高辛' && (S.digoxinLoad || 0) >= INTERACTION_MIN_ACTIVITY) return true;
   let activity = 0;
   for (const order of S.pk || []) {
     if (order.n !== name || order.t > S.t || !(order.scale > 0) || S.t >= drugCourseEndsAt(order)) continue;
@@ -2347,6 +2645,7 @@ function meetsInteractionConditions(S, interaction) {
 function logInteractionWarnings(S, name) {
   const catalog = root.SUBSTANCES;
   for (const interaction of catalog.INTERACTIONS) {
+    if (interaction.alcoholReaction) continue;
     const { a, b, note } = interaction;
     if (name !== a && name !== b) continue;
     const key = [a, b].sort().join('|');
@@ -2419,6 +2718,37 @@ function addWarfarinExposure(S, coagulationLoss) {
   const before = root.SUBSTANCES.warfarinEffect(S);
   S.warfarinLoad = (S.warfarinLoad || 0) + coagulationLoss / 0.66;
   applyDelta(S, 'coag', -0.66 * (root.SUBSTANCES.warfarinEffect(S) - before));
+}
+
+function digoxinRemaining(S, minutes) {
+  const filtration = clamp(Math.min(S.renalFactor ?? 1, 90 / (S.cr || 90)), 0.06, 1.25);
+  const clearance = 0.24 + 0.76 * filtration;
+  // 参考 LANOXIN 美国说明书：成人正常肾功能时半衰期约 36–48 小时。
+  return Math.exp(-Math.LN2 * minutes * clearance / (42 * 60));
+}
+
+function restoreDigoxin(S, saved) {
+  if (saved.digoxinKineticsVersion === 1) return;
+  S.digoxinKineticsVersion = 1;
+  const substances = root.SUBSTANCES || (typeof module !== 'undefined' && module.exports ? require('./substances.js') : null);
+  if (!substances) return;
+  const doses = (saved.given ?? []).filter(order => (order.id === 'digoxin' || order.id === 'digoxinFab') &&
+    Number.isFinite(order.t) && order.t <= S.t && order.d > 0).map(order => {
+    const minutes = order.infusionMinutes;
+    const delivered = minutes ? clamp((Math.min(S.t, order.stoppedAt ?? S.t) - order.t) / 60, 0, minutes) : 0;
+    const milligrams = order.d * (minutes ? delivered / minutes : 1) * (order.id === 'digoxinFab' ? -0.5 : 1);
+    return { t: order.t + delivered * 30, milligrams };
+  });
+  if (!doses.some(dose => dose.milligrams > 0)) return;
+  // 用历史给药重建旧档缺失的院内负荷。未开过地高辛的旧档保留原有中毒负荷。
+  let load = S.cas?.init?.digoxinLoad || 0;
+  let previous = 0;
+  for (const dose of doses.sort((a, b) => a.t - b.t)) {
+    load = Math.max(0, load * digoxinRemaining(S, (dose.t - previous) / 60) +
+      substances.digoxinLoadForDose(S, dose.milligrams));
+    previous = dose.t;
+  }
+  S.digoxinLoad = load * digoxinRemaining(S, (S.t - previous) / 60);
 }
 
 function isHeparinAspirinInteraction({ a, b }) {
@@ -3032,9 +3362,12 @@ function advanceEclampticSeizure(S, dtMin) {
   S.seizure = otherSeizure + S.eclampticSeizure;
 }
 
-function applyAdverseEffects(S, exposures, changes, minutes) {
+function applyAdverseEffects(S, exposures, changes, minutes, flumazenilActivity) {
   const absorbed = 1 - Math.exp(-minutes / ADVERSE_EFFECT_RESPONSE_MINUTES);
-  let seizureDrive = 0;
+  // Toxicity below the bedside warning threshold can still predispose to seizures on reversal.
+  const flumazenilSeizureDrive = 2.5 * Math.max(0, (S.tca || 0) - 0.25) * flumazenilActivity;
+  const visibleConvulsion = flumazenilSeizureDrive > 0 && convulsionSigns(S);
+  let seizureDrive = flumazenilSeizureDrive;
   for (const [substance, activity] of exposures) {
     const { threshold, eff } = substance.adverse;
     const excess = Math.max(0, activity - threshold);
@@ -3048,6 +3381,9 @@ function applyAdverseEffects(S, exposures, changes, minutes) {
     }
   }
   advanceDrugSeizure(S, seizureDrive, minutes);
+  if (flumazenilSeizureDrive > 0 && !visibleConvulsion && convulsionSigns(S)) {
+    note(S, 'flumazenil-seizure', '患者出现抽搐，请立即复评气道和循环。', 'crit');
+  }
 }
 
 function systemicInfectionLoad(S) {
@@ -3145,6 +3481,8 @@ function give(S, drugId, dose, route, bill = true) {
       const eff = guide.regimen === 'hypoglycemia' ? { glu: 3.6, vol: refDose / 1000 } : s.eff;
       const order = { id: s.id, n: s.n, t: S.t, route: guide.route,
                       onset: on, dur: du * pkMul, eff, scale,
+                      ...(BENZODIAZEPINES.has(s.id) && (S.seizure >= 0.6 || (S.icp >= 1.2 && S.vent))
+                        ? { controlsCriticalNeurology: true } : {}),
                       ...(guide.regimen === 'arrest' ? { arrestDoseScale: d / guide.referenceDose } : {}),
                       ...(infusionMinutes ? { infusionMinutes, dose: d, unit: guide.unit, givenIndex: S.given.length,
                         doseEffectsOnDelivery: true } : {}) };
@@ -3337,6 +3675,8 @@ function medicationDoseGuide(S, id, route, dose) {
   }
   const amount = dose ?? referenceDose;
   if (S && !unavailableReason) unavailableReason = ENDOCRINE.medicationIssue(S, id, routeName, amount) || null;
+  if (S && !unavailableReason && id === 'flumazenil') unavailableReason = flumazenilBlocker(S);
+  if (S && drug?.ethanolGrams > 0 && (S.gcs < 13 || S.vent || isArrest(S))) unavailableReason = '当前无法安全经口饮用。';
   const perKg = pediatricDose?.perKg ?? (perKgInput ? referenceDose : null);
   const minDose = pediatricDose && referenceDose ? Number((referenceDose / 100).toPrecision(12)) : null;
   return {
@@ -3684,6 +4024,9 @@ function advancePhysiology(S, dtSec) {
   const pressureScale = body?.pressure ?? 1;
   const tidalScale = body?.tidal ?? 1;
   S.t += dtSec;
+  // A simulation step crossing the end of dialysis only includes the connected interval.
+  const dialysisMinutes = clamp(((S.dialysisUntil ?? previousTime) - previousTime) / 60, 0, dtMin);
+  const dialyticClearanceUntil = previousTime + dialysisMinutes * 60;
   const afe = hasAmnioticFluidEmbolism(S);
   if (afe) advanceAfePulmonaryLoad(S);
   const tpeSeconds = ADVANCED.advanceTpe(S, dtSec);
@@ -3736,6 +4079,7 @@ function advancePhysiology(S, dtSec) {
   const toxHr = -(benzoF * 10) - (additionalMuscarinicLoad * 22) + (tm.hr || 0);
   const toxRr = -(benzoF * 7) + (additionalMuscarinicLoad * 4);
   const toxGcs = -(benzoF * 9) - (opF * 5);
+  const ethanol = ethanolExposure(S, alcoholOrders(S), true).concentration;
   const envHr = (env.heat ? 6 : 0) + (env.cold ? 7 : 0) + (env.exercise ? 20 : 0) - (env.sleep ? 8 : 0);
   const envRr = (env.exercise ? 7 : 0) + (env.heat ? 3 : 0) + (tm.rr || 0);
   const envTemp = (env.heat ? 1.3 : 0) - (env.cold ? 1.0 : 0) + (env.exercise ? 0.4 : 0) + 0.3 * shivering;
@@ -3751,8 +4095,11 @@ function advancePhysiology(S, dtSec) {
   const drugMod = makeMod();
   let feverReduction = 0;
   let newWarfarinLoss = 0;
+  let infusedDigoxinMg = 0;
+  let infusedDigoxinBinding = 0;
   let clopidogrelDelta = 0;
   let opioidTone = 0;
+  let benzodiazepineTone = (tox.benzo || 0) * benzoAvailable / 5;
   const opioidBoluses = new Map();
   let arrestEpinephrine = 0;
   advanceNaloxone(S);
@@ -3790,6 +4137,13 @@ function advancePhysiology(S, dtSec) {
   S.pk = S.pk || [];
   for (let i = S.pk.length - 1; i >= 0; i--) {
     const p = S.pk[i];
+    advanceDialyticDrugClearance(p, previousTime, dialyticClearanceUntil);
+    const retainedFraction = dialysisRetention(p, S.t);
+    if (p.id === 'digoxin' && !p.infusionMinutes) {
+      // 旧版静推已从医嘱记录恢复为持久负荷。
+      S.pk.splice(i, 1);
+      continue;
+    }
     const el = (S.t - p.t) / 60;                    // 给药后分钟数
     const previousElapsed = (previousTime - p.t) / 60;
     const hl = Math.max(1, p.dur / 4.5);            // 疗程 ≈ 4.5 个半衰期
@@ -3808,6 +4162,11 @@ function advancePhysiology(S, dtSec) {
       }
       const deliveredMinutes = infusionDeliveredMinutes(p);
       const delivered = (clamp(el, 0, deliveredMinutes) - clamp(previousElapsed, 0, deliveredMinutes)) / infusion;
+      if (p.id === 'digoxin') {
+        infusedDigoxinMg += p.dose * delivered;
+        if (el >= deliveredMinutes) S.pk.splice(i, 1);
+        continue;
+      }
       if (p.doseEffectsOnDelivery || p.legacyInfusion) {
         if (sub && delivered > 0 && previousElapsed <= 0) root.TRAITS?.onDrug(S, sub, p.dose);
         applyInfusedDose(S, p, delivered);
@@ -3821,7 +4180,7 @@ function advancePhysiology(S, dtSec) {
       const active = infusionActivity(age, infusion, ke, deliveredMinutes);
       const supplied = (clamp(age, 0, deliveredMinutes) - clamp(previousAge, 0, deliveredMinutes)) / infusion;
       const released = Math.max(0, supplied - active + infusionActivity(previousAge, infusion, ke, deliveredMinutes));
-      const effectScale = pumpEffectScale(p.scale * active);
+      const effectScale = pumpEffectScale(p.scale * active * retainedFraction);
       for (const key in effects) {
         if (key === 'coag' && separateCoagulationEffect) continue;
         if (key === 'icp' && !p.doseEffectsOnDelivery) continue;
@@ -3839,11 +4198,12 @@ function advancePhysiology(S, dtSec) {
           const delta = effects[key] * p.scale * fraction * (infectionEffect ? MICRO.treatmentMultiplier(S, p.id, p.route) : 1);
           if (key === 'coag' && (p.id === 'ffp' || p.id === 'c_plasma')) {
             S.plasmaFactorSupport = Math.min(1, (S.plasmaFactorSupport || 0) + delta);
-          } else applyDelta(S, key, delta);
+          } else if (key === 'digoxinBinding') infusedDigoxinBinding += delta;
+          else applyDelta(S, key, delta);
         }
       }
-      concOf[p.n] = (concOf[p.n] || 0) + p.scale * active;
-      recordAdverseExposure(adverseExposures, sub, p.scale * active);
+      concOf[p.n] = (concOf[p.n] || 0) + p.scale * active * retainedFraction;
+      recordAdverseExposure(adverseExposures, sub, p.scale * active * retainedFraction);
       if (el > deliveredMinutes + p.dur * 1.8) S.pk.splice(i, 1);
       continue;
     }
@@ -3863,8 +4223,9 @@ function advancePhysiology(S, dtSec) {
     if (p.id === 'naloxone' || (opioid && opioidAvailable === 0)) continue;
     const cMod = !activeAtStepEnd ? 0 : BENZODIAZEPINES.has(p.id)
       ? bolusActivity(p, S.t) * benzoAvailable
-      : bolusEffectModifier(p, el, lag, ke) * (opioid ? opioidAvailable : 1);
+      : bolusEffectModifier(p, el, lag, ke) * (opioid ? opioidAvailable : 1) * retainedFraction;
     concOf[p.n] = (concOf[p.n] || 0) + p.scale * cMod;
+    if (BENZODIAZEPINES.has(p.id)) benzodiazepineTone += p.scale * cMod;
     if (THYROID_THERAPY.has(p.id)) {
       const activity = (S.thyroidTherapyActivity[p.id] || 0) + p.scale * cMod;
       S.thyroidTherapyActivity[p.id] = clamp(activity, 0, 1);
@@ -3890,6 +4251,7 @@ function advancePhysiology(S, dtSec) {
     }
     for (const key in effects) {
       if (key === 'coag' && separateCoagulationEffect) continue;
+      if (sub?.ethanolGrams > 0 && key === 'gcs') continue; // Older drinks store this effect in saved PK orders.
       // 旧档中的利尿剂按实际尿量扣容量，甘露醇静滴的即时降颅压效应已经结算。
       if ((key === 'vol' && DIURETICS_WITH_LEGACY_VOLUME_EFFECT.has(p.id)) || (key === 'icp' && p.id === 'mannitol')) continue;
       if (MOD_KEYS.includes(key)) {
@@ -3929,6 +4291,19 @@ function advancePhysiology(S, dtSec) {
     root.SUBSTANCES?.advanceWarfarin(S, dtMin);
   }
   addWarfarinExposure(S, newWarfarinLoss);
+  if (S.digoxinLoad > 0 || infusedDigoxinMg > 0) {
+    const substances = root.SUBSTANCES || (typeof module !== 'undefined' && module.exports ? require('./substances.js') : null);
+    S.digoxinLoad = (S.digoxinLoad || 0) * digoxinRemaining(S, dtMin) +
+      substances.digoxinLoadForDose(S, infusedDigoxinMg);
+    if (infusedDigoxinBinding > 0) applyDelta(S, 'digoxinBinding', infusedDigoxinBinding);
+    const toxicity = substances.digoxinToxicActivity(S.digoxinLoad);
+    const activity = Math.min(1, substances.digoxinLevel(S));
+    const potassiumDeficit = clamp(3.5 - S.k, 0, 1);
+    concOf['地高辛'] = activity;
+    drugMod.hr -= 6 * activity + 41 * toxicity + 8 * activity * potassiumDeficit;
+    drugMod.sv += 8 * activity * (1 - Math.min(1, toxicity));
+    S.k = Math.min(9.8, S.k + 0.011 * toxicity * dtMin);
+  }
   // Apply each opioid's saturation once to its combined exposure, independent of how orders were split.
   for (const { activity, effects } of opioidBoluses.values()) {
     const strength = activity * 4 / (3 + activity);
@@ -3942,14 +4317,15 @@ function advancePhysiology(S, dtSec) {
   // 静滴首剂可触发室颤，后续生命体征按给药后的节律计算。
   const inArrest = isArrest(S);
   if (S.tca > 0 && !S.tags.includes('tca')) S.tca *= Math.exp(-dtMin / 30);
-  applyAdverseEffects(S, adverseExposures, drugMod, dtMin);
+  applyAdverseEffects(S, adverseExposures, drugMod, dtMin, 1 - benzoAvailable);
   advanceEclampticSeizure(S, dtMin);
+  applyAlcoholReaction(S, drugMod, ethanol);
   /* 药物相互作用：体征随当前重叠浓度变化，其他效应按每段重叠暴露累计并封顶。 */
   try {
     if (root.SUBSTANCES) {
       const TBL = root.SUBSTANCES.INTERACTIONS || [];
       for (const it of TBL) {
-        if (isHeparinAspirinInteraction(it)) continue;
+        if (it.alcoholReaction || isHeparinAspirinInteraction(it)) continue;
         const key = it.a + '|' + it.b;
         const overlap = Math.min(1, concOf[it.a] || 0, concOf[it.b] || 0);
         if (overlap <= INTERACTION_MIN_ACTIVITY || !meetsInteractionConditions(S, it)) {
@@ -3969,10 +4345,6 @@ function advancePhysiology(S, dtSec) {
     }
   } catch (err) {}
 
-  // 低钾会使心肌对地高辛更敏感，无论低钾来自利尿还是其他原因。
-  const digoxinExposure = clamp((concOf['地高辛'] || 0) + (S.digoxinLoad || 0), 0, 1);
-  const potassiumDeficit = clamp(3.5 - S.k, 0, 1);
-  drugMod.hr -= 8 * digoxinExposure * potassiumDeficit;
   for (const k of MOD_KEYS) S.mod[k] = (S.modBase[k] || 0) + (drugMod[k] || 0);
 
   /* 阿片呼吸抑制深度（0–1）：拮抗后迅速逆转，纳洛酮作用消退后重新出现
@@ -4022,8 +4394,6 @@ function advancePhysiology(S, dtSec) {
   const maintenanceIntake = 0.0017 * (body?.urine ?? 1) * clamp((maintenanceReference - S.vol / volumeScale) / 0.9, 0, 1);
   S.vol = clamp(S.vol + maintenanceIntake * dtMin, 1.5 * volumeScale, 7.8 * volumeScale);
 
-  // 快进跨过常规透析结束时，只结算仍接通回路的时间。
-  const dialysisMinutes = clamp(((S.dialysisUntil ?? previousTime) - previousTime) / 60, 0, dtMin);
   const crrtActive = ADVANCED.active(S, 'crrt') && !S.advancedCare.crrt.trial;
   const crrtMinutes = crrtActive ? dtMin : 0;
   const dialysisClearance = -Math.expm1(-Math.LN2 * (dialysisMinutes / 90 + crrtMinutes / 150));
@@ -4199,7 +4569,11 @@ function advancePhysiology(S, dtSec) {
   /* 阿片抑制的是"化学感受器对 CO₂/缺氧的反应"，不是简单平移 RR
      —— 替代原来 mod.rr = -19 的钳制 */
   /* 阿片相关呼吸驱动从入院病程与归一化给药暴露估算。 */
-  const depress = clamp(Math.max(S.opioidTox ? (S.opioidDepress || 0) : 0, (S._opioidTone || 0) / 4), 0, 1);
+  const opioidDepression = clamp(Math.max(S.opioidTox ? (S.opioidDepress || 0) : 0, (S._opioidTone || 0) / 4), 0, 1);
+  const ethanolStrength = clamp(ethanol / 0.45, 0, 1);
+  const combinedDepression = ethanolStrength * (0.9 * opioidDepression + 0.32 * clamp(benzodiazepineTone, 0, 1));
+  const ethanolDepression = 0.45 * clamp((ethanol - 0.65) / 1.2, 0, 1);
+  const depress = clamp(opioidDepression + combinedDepression + ethanolDepression, 0, 1);
   const thyroidDrive = 1 - 0.65 * thyroidDepression;
   const chemo = (clamp((7.40 - S.ph) * 55, 0, 18) + clamp((S.paco2 - 42) * 0.5, 0, 10))
               * (1 - 0.95 * depress) * thyroidDrive;
@@ -4255,7 +4629,7 @@ function advancePhysiology(S, dtSec) {
   const kHr = S.k > 5.5 ? -clamp((S.k - 5.5) * 13, 0, 55) : 0;
   /* 高钾心电图：K>5.5 T 波高尖 → K>6.5 QRS 增宽 → K>7.5 正弦波 */
   S.qrsWide = Math.max(S.k > 6.2 ? clamp((S.k - 6.2) / 2.6, 0, 1) : 0, clamp(S.tca || 0, 0, 1));
-  const hrTarget = clamp((body?.hrRest ?? 78) + symp * 32 + 14 * stimulus + (S.hrDrive || 0) - 47 * (S.digoxinLoad || 0) + (S.mod.hr || 0) + toxHr + envHr + wdHr
+  const hrTarget = clamp((body?.hrRest ?? 78) + symp * 32 + 14 * stimulus + (S.hrDrive || 0) + (S.mod.hr || 0) + toxHr + envHr + wdHr
                          - 55 * (S.cholinergic || 0) + clamp((S.temp - 37) * 8, 0, 26) + kHr - 32 * thyroidDepression
                           - 5 * coolingDepth - clamp(((S.icp || 0) - 0.60) * 70, 0, 40) + (S.flushHr || 0), 28, 200);
   if (!inArrest && cardiacRate == null) {
@@ -4496,7 +4870,7 @@ function advancePhysiology(S, dtSec) {
   /* ---------- 16. 意识 ---------- */
   if (!inArrest) S.gcs = clamp(Math.round(15 + (S.mod.gcs || 0) + toxGcs + wdGcs
       - 3 * thyroidDepression
-      - 6 * depress                                     // 阿片对意识的影响（替代 mod.gcs=-6 的钳制）
+      - 6 * depress - 3 * clamp((ethanol - 0.18) / 0.9, 0, 1) // 阿片与乙醇相关意识抑制
       - clamp((S.paco2 - 50) * 0.25, 0, 8)              // CO₂ 麻醉
       - clamp((7.00 - S.ph) * 90, 0, 10)
       - clamp((60 * pressureScale - S.map) / 3, 0, 8)
@@ -5268,7 +5642,8 @@ function triggerVf(S, message = '室颤！立即除颤') {
 
 function note(S, id, msg, lvl, newOccurrence = false) {
   const monitorEvent = id === 'vf' || id === 'pea' || id === 'asystole' || id === 'rosc' || id === 'pulseless_vt' ||
-    id === 'arrest-perfusion-relapsed' || id === 'eclamptic-seizure' || id === VARICEAL_REBLEEDING_EVENT;
+    id === 'arrest-perfusion-relapsed' || id === 'eclamptic-seizure' || id === VARICEAL_REBLEEDING_EVENT ||
+    id === ALCOHOL_REACTION_EVENT || id === 'flumazenil-seizure';
   if (!newOccurrence && !monitorEvent && S.events.some(e => e.id === id && S.t - e.t < 600)) return;
   S.events.push({ id, t: S.t, msg, lvl: lvl || 'info' });
   S.log.push([fmt(S.t), msg, lvl === 'crit' || lvl === 'bad' ? 'bad' : 'warn', S.t, null, monitorEvent]);
@@ -5494,7 +5869,7 @@ function dischargeCheck(S) {
   else if (glucoseSide !== 0) {
     add(`血糖 ${glucose.toFixed(1)} mmol/L，出院目标 ${glucoseTarget}`, glucose < 3 || glucose >= 20);
   }
-  const needsFullConsciousness = opioid || lowSodium || hyperosmolar;
+  const needsFullConsciousness = opioid || lowSodium || hyperosmolar || tags.includes('co');
   if (S.gcs < (needsFullConsciousness ? 15 : 13)) {
     const target = needsFullConsciousness ? '15 分（本病例要求意识完全恢复）' : '≥13 分';
     add(`意识 GCS ${S.gcs} 分，出院目标 ${target}`, S.gcs < 12);
@@ -5691,7 +6066,7 @@ function examine(S, type) {
   const generator = root.CASEGEN || (typeof module !== 'undefined' && module.exports ? require('./generator.js') : null);
   const report = appendReport(S, { type, kind: 'exam', name: exam.reportName || exam.name,
     ...DIAGNOSTICS.bedside(S, type, {
-      bp, hasPulse, arrestPerfusionInadequate, bedsideMentalSigns, afeVisibleBleeding, vascularTone: generator?.vascularTone,
+      bp, hasPulse, arrestPerfusionInadequate, bedsideMentalSigns, afeVisibleBleeding, alcoholReaction, vascularTone: generator?.vascularTone,
     }),
     sampledAt: S.t, reportedAt: S.t });
   if (type === 'central_pulse') {
@@ -6067,7 +6442,8 @@ function finalScore(S) {
 const API = {
   MENTOR_DEDUCTION_POINTS, hasPulse, isArrest, arrestPerfusionInadequate, arrestSupportPrompt, DEFIB_ENERGIES, defibEnergies, setDefibEnergy, defibChargeSeconds, defibChargeStart, defibChargeRemaining,
   setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot, patientVitalRanges, pediatricVitalRanges,
-              medicationOrder, medicationDoseGuide, orderMedication, accessState, accessOptions, startAccess, accessRemaining,
+              medicationOrder, medicationDoseGuide, orderMedication, alcoholReaction, alcoholInteractionWarning,
+              accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,
               ADVANCED_DEVICES: ADVANCED.DEVICES, advancedDevice, advancedDeviceAction, advancedDeviceReadings, ttmStartBlocker, vaEcmoReadings, iabpStartBlocker,
               tpeStartBlocker: ADVANCED.tpeStartBlocker, tpeResumeBlocker, dialysisStartBlocker, stopDialysis,
@@ -6082,7 +6458,7 @@ const API = {
               upperEndoscopyReport, varicealEndoscopyAssessment,
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
               computeMap, fmt, endCase, deathAttribution, setBleedingRate, restoreBleeding, applyVaricealHemostasis, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
-              benzodiazepineExposure, restoreBenzodiazepines, lavageAssessment, stopLavage, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, formattedBloodOrVolume, drugOrderActivity, drugActivity, infusedDrugActivity: drugActivity,
+              benzodiazepineExposure, restoreBenzodiazepines, lavageAssessment, stopLavage, charcoalAssessment, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, formattedBloodOrVolume, drugOrderActivity, drugActivity, infusedDrugActivity: drugActivity,
               stopInfusion, insulinActivity, triggerVf,
                pumpRate, pumpOrder, pumpEffect, pumpDelivery, pausePump, stopPump, finishPumps, finishCaseCare, drugPrice, restoreDrugCost,
                coagulation, heparinActivity, dicFactorDeficit, afeVisibleBleeding, activeCirculationSupport,

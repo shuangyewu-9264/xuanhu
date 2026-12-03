@@ -90,7 +90,7 @@ const ELDERLY_FRAILTY = {
   init: {},
 };
 
-const severeBetaLactamAllergens = new Set(['amoxicillin', 'ampicillin', 'ceftriaxone', 'cefazolin', 'cephalexin', 'piperacillin', 'meropenem']);
+const severeBetaLactamAllergens = new Set(['amoxicillin', 'ampicillin', 'ceftriaxone', 'cefoperazone', 'cefazolin', 'cephalexin', 'piperacillin', 'meropenem']);
 const TRAITS = [
   {
     id: 'pcn_allergy', n: 'β-内酰胺过敏', short: '青霉素过敏',

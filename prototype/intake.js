@@ -236,26 +236,28 @@ function seededContact(S, salt) {
 
 function historyFacts({ ids, history, background, medications }, traits, admissionCanSpeak) {
   const facts = [];
-  const add = (section, text, source, minutesBefore = null, moduleId = null, optional = false) => {
+  const add = (section, text, source, minutesBefore = null, moduleId = null, optional = false, kind) => {
     const clean = text?.trim();
     if (!clean) return;
     if (facts.some(fact => fact.section === section && fact.text === clean &&
       fact.source === source && fact.minutesBefore === minutesBefore)) return;
     const id = optional && moduleId === ids[0] ? 'transport-observation'
       : `intake-${hashText(JSON.stringify([section, clean, source, minutesBefore, moduleId])).toString(36)}`;
-    facts.push({ id, section, text: clean, source, minutesBefore, moduleId, optional });
+    facts.push({ id, section, text: clean, source, minutesBefore, moduleId, optional, kind });
   };
   const entries = history.flatMap(entry => entry.section ? [entry] : splitLegacyEntry(entry) || [entry]);
-  for (const { moduleId, minutesBefore, source: description, section, text } of entries) {
+  for (const { moduleId, minutesBefore, source: description, section, text, kind } of entries) {
     const source = sourceByDescription[description] || 'reported';
-    add(section || (source === 'ems' ? 'prehospital' : 'present'), text, source, minutesBefore, moduleId);
+    const exposure = section === 'medications' && (moduleId === 'tca' || moduleId === 'apap') &&
+      /^(?:同时)?(?:吞服|误服).*阿米替林/.test(text) ? 'tricyclicExposure' : kind;
+    add(section || (source === 'ems' ? 'prehospital' : 'present'), text, source, minutesBefore, moduleId, false, exposure);
   }
   if (ids.includes('opioid')) {
     add('medications', '急救人员在发现患者的现场见到吗啡药品，暴露时间与实际用量待核实。', 'ems', null, 'opioid');
-    add('medications', '患者回忆失去意识前用过吗啡，具体剂量记不清。', 'patient', null, 'opioid');
+    add('medications', '患者回忆失去意识前用过吗啡，具体剂量记不清。', 'patient', null, 'opioid', false, 'morphineExposure');
   }
   if (ids.includes('tca')) {
-    add('medications', '急救人员在现场发现打开的阿米替林药盒，实际吞服量待核实。', 'ems', null, 'tca');
+    add('medications', '急救人员在现场发现打开的阿米替林药盒，实际吞服量待核实。', 'ems', null, 'tca', false, 'possibleTricyclicExposure');
   }
   if (ids.includes('apap')) {
     add('medications', '急救人员在现场发现打开的对乙酰氨基酚药盒，实际吞服量待核实。', 'ems', null, 'apap');
@@ -318,7 +320,7 @@ function chooseSelfReportLimits(S, difficulty, facts, contacts) {
   const key = S.cas?.seed ?? S.seed ?? [S.caseId, S.patient?.name, S.patient?.age].join(':');
   const conceal = hashText(key + ':conceal') % 100 < 12;
   const recall = S.patient?.age >= 70 && hashText(key + ':recall') % 100 < 25;
-  const candidates = available.filter(f => conceal && sensitive.test(f.text));
+  const candidates = available.filter(f => conceal && (f.kind === 'recentAlcoholExposure' || sensitive.test(f.text)));
   const reason = candidates.length ? '隐瞒' : recall ? '回忆遗漏' : null;
   const pool = candidates.length ? candidates : available;
   if (!reason || !pool.length) return [];
@@ -343,6 +345,7 @@ function evidence(fact, source, obtainedAt) {
   return {
     id: fact.id, section: fact.section, text: fact.text, source,
     sourceLabel: label, minutesBefore: fact.minutesBefore, obtainedAt,
+    ...(fact.kind ? { kind: fact.kind } : {}),
   };
 }
 
@@ -412,7 +415,8 @@ function init(S, fixedDifficulty = 1) {
   const expectedChiefSource = chiefSources[lead];
   const contacts = {
     family: (S.cas?.pediatricAdmission === true && S.patient?.age < 18) ||
-      plan.facts.some(f => f.source === 'family') || expectedChiefSource === 'family' || seededContact(S, 'family') < 45,
+      plan.facts.some(f => f.source === 'family' || f.kind === 'recentAlcoholExposure') ||
+      expectedChiefSource === 'family' || seededContact(S, 'family') < 45,
     witness: plan.facts.some(f => f.source === 'witness'),
     ems: !admissionCanSpeak || plan.facts.some(f => f.source === 'ems' && !f.optional) ||
       expectedChiefSource === 'ems' || seededContact(S, 'ems') < 40,

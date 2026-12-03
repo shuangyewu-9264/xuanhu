@@ -56,6 +56,7 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
     assert.equal(G.generate(6, seed).pediatricAdmission, undefined);
     assert.equal(G.generate(7, seed, [id]).pediatricAdmission, undefined);
     assert.doesNotMatch(JSON.stringify(current.admission), /慢性阻塞性肺疾病|慢性肾病|慢性贫血|吸烟|饮酒|妊娠/);
+    assert.equal(current.alcoholExposure, undefined);
     if (id === 'asthma') assert.equal(current.name, '急性哮喘');
     if (id === 'hypogly') assert.deepEqual(current.comorbidities, ['1 型糖尿病']);
     if (current.age === 6) assert.ok(current.patient.height < 130 && current.weight < 36);
@@ -458,6 +459,56 @@ for (const seed of [42, 43]) {
     entry.text.includes(side + '前臂外周静脉留置针在位')));
   assert.equal(old.prehospitalAccess, undefined);
   assert.equal(old.patient.name, incoming.patient.name);
+}
+{
+  const codeV18 = 'HX2-eyJ2IjoyLCJjIjoiZ2VuIiwicyI6MTE2LCJnIjoxOCwiZCI6NywicCI6eyJuIjoi546L5YWwIiwieCI6IuWlsyIsImEiOjQwLCJ3Ijo3NSwiaCI6MTY0fX0-56n0';
+  const previous = SHARE.rebuild(SHARE.parse(codeV18).data, E);
+  const current = G.generate(7, 116);
+  const isRecentDrink = fact => fact.kind === 'recentAlcoholExposure';
+  const { alcoholExposure, ...clinical } = current;
+  assert.deepEqual(alcoholExposure, { grams: 30, minutesBeforeArrival: 60 });
+  assert.equal(current.admission.history.filter(isRecentDrink).length, 1);
+  assert.deepEqual(clinicalCase({ ...clinical, admission: { ...current.admission,
+    history: current.admission.history.filter(fact => !isRecentDrink(fact)),
+  } }), clinicalCase(previous.cas));
+  assert.equal(SHARE.make(previous), codeV18);
+  assert.equal(previous.cas.alcoholExposure, undefined);
+  assert.ok(!discover(previous, I.view(previous)).some(isRecentDrink));
+
+  const bed = E.create(current);
+  const chart = I.view(bed);
+  assert.ok(!chart.known.some(isRecentDrink));
+  assert.doesNotMatch(JSON.stringify(chart), /葡萄酒/);
+  assert.ok(!I.ask(bed, 'family', 'personal').evidence.some(isRecentDrink));
+  const asked = I.ask(bed, 'patient', 'medications').evidence.find(isRecentDrink);
+  assert.equal(asked.source, 'patient');
+  assert.equal(asked.minutesBefore, alcoholExposure.minutesBeforeArrival);
+  assert.match(asked.text, /葡萄酒/);
+  assert.deepEqual(I.view(bed).known.filter(isRecentDrink), [asked]);
+  assert.deepEqual(I.ask(bed, 'family', 'medications').evidence.filter(isRecentDrink), [asked]);
+
+  const shared = SHARE.rebuild(SHARE.parse(SHARE.make(bed)).data, E);
+  assert.deepEqual(shared.cas.alcoholExposure, alcoholExposure);
+  assert.deepEqual(shared.cas.admission, current.admission);
+  assert.ok(!I.view(shared).known.some(isRecentDrink));
+  assert.deepEqual(I.ask(shared, 'patient', 'medications').evidence.find(isRecentDrink), asked);
+
+  const lowDifficulty = E.create(G.generate(1, 116));
+  assert.ok(I.view(lowDifficulty).known.some(isRecentDrink));
+  const dependent = E.create(G.generate(6, 51));
+  assert.equal(I.ask(dependent, 'patient', 'medications').status, 'unavailable');
+  assert.ok(!I.view(dependent).known.some(isRecentDrink));
+  const witnessed = I.ask(dependent, 'family', 'medications').evidence.find(isRecentDrink);
+  assert.equal(witnessed.source, 'family');
+  assert.equal(witnessed.minutesBefore, dependent.cas.alcoholExposure.minutesBeforeArrival);
+
+  const backgroundOnly = G.generate(1, 116, ['skinAbscess']);
+  backgroundOnly.admission.background.push('平时偶尔饮酒。');
+  const backgroundBed = E.create(backgroundOnly);
+  const background = I.ask(backgroundBed, 'patient', 'personal').evidence.find(fact => /偶尔饮酒/.test(fact.text));
+  assert.equal(background.minutesBefore, null);
+  assert.equal(background.kind, undefined);
+  assert.equal(backgroundBed.cas.alcoholExposure, undefined);
 }
 {
   const seed = 3;

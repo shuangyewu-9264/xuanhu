@@ -3,20 +3,21 @@
 
 // 游戏内分别建模药敏、给药途径及病灶覆盖。速率和相对效力均为模拟参数。
 // 参考 IDSA AMR（尿路感染）、ATS/IDSA CAP、IDSA SSTI、NICE NG240 与 CDC 流感抗病毒指南。
+// 头孢哌酮抗菌谱与适应症参考 CEFOBID 美国说明书（Pfizer）。
 const ORGANISMS = {
   ecoli: {
     name: '大肠埃希菌', gram: '革兰阴性杆菌',
-    susceptible: ['nitrofurantoin', 'cephalexin', 'cefazolin', 'ceftriaxone', 'levofloxacin', 'co_trimoxazole', 'piperacillin', 'meropenem'],
+    susceptible: ['nitrofurantoin', 'cephalexin', 'cefazolin', 'ceftriaxone', 'cefoperazone', 'levofloxacin', 'co_trimoxazole', 'piperacillin', 'meropenem'],
     resistant: ['amoxicillin', 'ampicillin'],
   },
   klebsiella: {
     name: '肺炎克雷伯菌', gram: '革兰阴性杆菌',
-    susceptible: ['cefazolin', 'ceftriaxone', 'levofloxacin', 'co_trimoxazole', 'piperacillin', 'meropenem'],
+    susceptible: ['cefazolin', 'ceftriaxone', 'cefoperazone', 'levofloxacin', 'co_trimoxazole', 'piperacillin', 'meropenem'],
     resistant: ['amoxicillin', 'ampicillin'],
   },
   proteus: {
     name: '奇异变形杆菌', gram: '革兰阴性杆菌',
-    susceptible: ['cephalexin', 'cefazolin', 'ceftriaxone', 'levofloxacin', 'co_trimoxazole', 'piperacillin', 'meropenem'],
+    susceptible: ['cephalexin', 'cefazolin', 'ceftriaxone', 'cefoperazone', 'levofloxacin', 'co_trimoxazole', 'piperacillin', 'meropenem'],
     resistant: ['nitrofurantoin'],
   },
   saprophyticus: {
@@ -25,19 +26,19 @@ const ORGANISMS = {
   },
   pneumococcus: {
     name: '肺炎链球菌', gram: '革兰阳性双球菌',
-    susceptible: ['amoxicillin', 'ampicillin', 'ceftriaxone', 'azithromycin', 'levofloxacin', 'piperacillin', 'meropenem', 'vancomycin', 'chloramphenicol'],
+    susceptible: ['amoxicillin', 'ampicillin', 'ceftriaxone', 'cefoperazone', 'azithromycin', 'levofloxacin', 'piperacillin', 'meropenem', 'vancomycin', 'chloramphenicol'],
   },
   haemophilus: {
     name: '流感嗜血杆菌', gram: '革兰阴性球杆菌',
-    susceptible: ['amoxicillin', 'ampicillin', 'ceftriaxone', 'azithromycin', 'levofloxacin', 'piperacillin', 'meropenem'],
+    susceptible: ['amoxicillin', 'ampicillin', 'ceftriaxone', 'cefoperazone', 'azithromycin', 'levofloxacin', 'piperacillin', 'meropenem'],
   },
   groupAStrep: {
     name: '化脓性链球菌', gram: '革兰阳性链状球菌',
-    susceptible: ['amoxicillin', 'ampicillin', 'cephalexin', 'cefazolin', 'ceftriaxone', 'azithromycin', 'piperacillin', 'meropenem', 'vancomycin'],
+    susceptible: ['amoxicillin', 'ampicillin', 'cephalexin', 'cefazolin', 'ceftriaxone', 'cefoperazone', 'azithromycin', 'piperacillin', 'meropenem', 'vancomycin'],
   },
   aureus: {
     name: '金黄色葡萄球菌', gram: '革兰阳性成簇球菌',
-    susceptible: ['cephalexin', 'cefazolin', 'ceftriaxone', 'piperacillin', 'meropenem', 'vancomycin'],
+    susceptible: ['cephalexin', 'cefazolin', 'ceftriaxone', 'cefoperazone', 'piperacillin', 'meropenem', 'vancomycin'],
     resistant: ['amoxicillin', 'ampicillin'],
   },
   meningococcus: {
@@ -47,7 +48,7 @@ const ORGANISMS = {
   listeria: {
     name: '单核细胞增生李斯特菌', gram: '革兰阳性杆菌',
     susceptible: ['amoxicillin', 'ampicillin', 'meropenem', 'co_trimoxazole'],
-    resistant: ['ceftriaxone'],
+    resistant: ['ceftriaxone', 'cefoperazone'],
   },
   influenzaA: { name: '甲型流感病毒', susceptible: ['oseltamivir'], kind: 'virus' },
   influenzaB: { name: '乙型流感病毒', susceptible: ['oseltamivir'], kind: 'virus' },
@@ -67,10 +68,10 @@ const URINARY_ORGANISMS = ['ecoli', 'ecoli', 'ecoli', 'klebsiella', 'proteus'];
 const PULMONARY_ORGANISMS = ['pneumococcus', 'pneumococcus', 'pneumococcus', 'haemophilus'];
 const CASES = {
   sepsis: { site: 'lung', organisms: PULMONARY_ORGANISMS, specimens: ['blood_culture', 'sputum_culture'],
-    empiric: ['ceftriaxone', 'piperacillin'], preferred: ['ceftriaxone', 'piperacillin', 'levofloxacin', 'meropenem', 'vancomycin'],
+    empiric: ['ceftriaxone', 'piperacillin'], preferred: ['ceftriaxone', 'piperacillin', 'levofloxacin', 'meropenem', 'vancomycin', 'cefoperazone'],
     systemic: 1, fever: 1, limit: 1, growth: 0.0060 },
   obstructivePyelonephritis: { site: 'kidney', organisms: URINARY_ORGANISMS, specimens: ['blood_culture', 'urine_culture'],
-    empiric: ['ceftriaxone', 'piperacillin'], preferred: ['ceftriaxone', 'piperacillin', 'levofloxacin', 'co_trimoxazole', 'meropenem'],
+    empiric: ['ceftriaxone', 'piperacillin'], preferred: ['ceftriaxone', 'piperacillin', 'levofloxacin', 'co_trimoxazole', 'meropenem', 'cefoperazone'],
     sourceControl: 'urinary_decompression', systemic: 0.95, limit: 1, growth: 0.0045 },
   bacterialMeningitis: { site: 'meninges', organisms: ['pneumococcus', 'pneumococcus', 'meningococcus'],
     specimens: ['blood_culture', 'csf_culture'], empiric: ['ceftriaxone', 'vancomycin'] },
@@ -102,6 +103,10 @@ const REACH = {
     [IV]: { bladder: 0.85, kidney: 1, lung: 1, skin: 0.75, abscess: 0.70, meninges: 1 },
     [IM]: { bladder: 0.60, kidney: 0.50, lung: 0.50, skin: 0.55, abscess: 0.50 },
   },
+  cefoperazone: {
+    [IV]: { bladder: 0.9, kidney: 0.9, lung: 0.95, skin: 0.8, abscess: 0.70 },
+    [IM]: { bladder: 0.65, kidney: 0.55, lung: 0.55, skin: 0.60, abscess: 0.50 },
+  },
   azithromycin: { [ORAL]: { lung: 0.80 }, [IV]: { lung: 0.95 } },
   levofloxacin: { [IV]: { bladder: 0.85, kidney: 1, lung: 1 }, [ORAL]: { bladder: 0.85, kidney: 0.90, lung: 0.95 } },
   piperacillin: { [IV]: { bladder: 0.85, kidney: 1, lung: 1, skin: 0.85, abscess: 0.85 } },
@@ -116,9 +121,9 @@ const OTHER_ANTI_INFECTIVES = new Set([
   'fluconazole', 'voriconazole', 'caspofungin', 'amphotericin_b',
 ]);
 const PREFERRED_OPTIONS = {
-  bladder: ['nitrofurantoin', 'cephalexin', 'cefazolin', 'co_trimoxazole', 'levofloxacin', 'ceftriaxone', 'piperacillin', 'meropenem'],
-  kidney: ['ceftriaxone', 'levofloxacin', 'co_trimoxazole', 'cefazolin', 'piperacillin', 'meropenem'],
-  lung: ['amoxicillin', 'ceftriaxone', 'azithromycin', 'levofloxacin', 'ampicillin', 'piperacillin', 'meropenem', 'vancomycin'],
+  bladder: ['nitrofurantoin', 'cephalexin', 'cefazolin', 'co_trimoxazole', 'levofloxacin', 'ceftriaxone', 'piperacillin', 'meropenem', 'cefoperazone'],
+  kidney: ['ceftriaxone', 'levofloxacin', 'co_trimoxazole', 'cefazolin', 'piperacillin', 'meropenem', 'cefoperazone'],
+  lung: ['amoxicillin', 'ceftriaxone', 'azithromycin', 'levofloxacin', 'ampicillin', 'piperacillin', 'meropenem', 'vancomycin', 'cefoperazone'],
   skin: ['amoxicillin', 'cephalexin', 'cefazolin', 'vancomycin'],
   abscess: ['cefazolin', 'cephalexin', 'vancomycin'],
   respiratory: ['oseltamivir'],
@@ -148,10 +153,10 @@ function susceptibilityFor(organismId, resistanceRisk, resistanceRoll) {
   let resistant = [];
   if (resistanceRisk && resistanceRoll < 0.55) {
     if (organismId === 'ecoli' || organismId === 'klebsiella') {
-      resistant = ['cephalexin', 'cefazolin', 'ceftriaxone', 'piperacillin'];
+      resistant = ['cephalexin', 'cefazolin', 'ceftriaxone', 'cefoperazone', 'piperacillin'];
       if (resistanceRoll < 0.26) resistant.push('levofloxacin');
     } else if (organismId === 'aureus') {
-      resistant = ['cephalexin', 'cefazolin', 'ceftriaxone', 'piperacillin', 'meropenem'];
+      resistant = ['cephalexin', 'cefazolin', 'ceftriaxone', 'cefoperazone', 'piperacillin', 'meropenem'];
     } else if (organismId === 'haemophilus') {
       resistant = ['amoxicillin', 'ampicillin'];
     } else if (organismId === 'pneumococcus') {
@@ -212,6 +217,21 @@ function initialize(S) {
   });
   if (profile) S.microbiology = profile;
   return profile;
+}
+
+function restoreSusceptibility(profile) {
+  const susceptibility = profile?.susceptibility;
+  if (!susceptibility || Object.hasOwn(susceptibility, 'cefoperazone') ||
+      !Object.hasOwn(ORGANISMS, profile.organismId)) return;
+  const organism = ORGANISMS[profile.organismId];
+  if (organism.resistant?.includes('cefoperazone')) {
+    susceptibility.cefoperazone = 'R';
+  } else if (organism.susceptible.includes('cefoperazone')) {
+    const cephalosporinResult = susceptibility.ceftriaxone;
+    if (cephalosporinResult === 'S' || cephalosporinResult === 'R') {
+      susceptibility.cefoperazone = cephalosporinResult;
+    }
+  }
 }
 
 function hasPendingSourceControl(S) {
@@ -305,7 +325,7 @@ function progressInfection(S, dtMin) {
   return true;
 }
 
-const API = { createProfile, initialize, resistanceHistory, treatmentMultiplier, suggestions, systemicMultiplier, feverMultiplier,
+const API = { createProfile, initialize, restoreSusceptibility, resistanceHistory, treatmentMultiplier, suggestions, systemicMultiplier, feverMultiplier,
   hasPendingSourceControl, completeSourceControl, progressInfection };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.MICROBIOLOGY = API;

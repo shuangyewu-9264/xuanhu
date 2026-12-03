@@ -52,7 +52,9 @@ async function checkLavageOrder(page) {
   }, seconds);
   const interview = await page.evaluate(() => {
     const game = window.__LIFE_GAME;
-    game.startCase(window.CASEGEN.generate(6, 502, ['apap']), true, 6);
+    const exceptional = window.CASEGEN.generate(6, 502, ['apap']);
+    exceptional.init.gastricIngestions[0].lavageException = true;
+    game.startCase(exceptional, true, 6);
     const { S } = game;
     const chart = window.INTAKE.view(S);
     for (const source of chart.sources.filter(item => item.available)) {
@@ -97,6 +99,45 @@ async function checkLavageOrder(page) {
   await advance(210);
   assert.equal(await status.getAttribute('data-status'), 'completed');
   assert.equal(await rows.getByText('确认开始洗胃', { exact: true }).count(), 0);
+}
+
+async function checkCharcoalOrder(page) {
+  const rows = page.locator('#sheetList');
+  const choose = name => rows.getByText(name, { exact: true }).click();
+  const charcoal = rows.getByRole('button', { name: /^单次活性炭/ });
+  const close = () => page.locator('#sheetClose').click();
+  await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(6, 502, ['apap']), true, 6));
+  await page.locator('#admissionIntro').click();
+  const pause = page.locator('#pause[aria-pressed="true"]');
+  if (await pause.isVisible()) await pause.click();
+  await openOperationGroup(page, 'blood');
+  assert.equal(await charcoal.isDisabled(), true);
+  assert.match(await charcoal.innerText(), /先核实摄入物/);
+  await close();
+
+  await page.locator('#btnAdmission').click();
+  await page.locator('#historySources').click();
+  await choose('现场目击者');
+  await choose('用药与暴露');
+  await page.locator('#detailX').click();
+  await close();
+  await openOperationGroup(page, 'blood');
+  assert.equal(await charcoal.isEnabled(), true);
+  await choose('洗胃');
+  assert.equal(await page.locator('#sheetTitle').getAttribute('data-status'), 'not-indicated');
+  await choose('返回血液净化与中毒');
+  const before = await page.evaluate(() => {
+    const { S } = window.__LIFE_GAME;
+    return { cost: S.cost, remaining: S.gastricIngestions[0].remaining };
+  });
+  await charcoal.click();
+  assert.equal(await charcoal.isDisabled(), true);
+  assert.match(await charcoal.innerText(), /已给单次活性炭/);
+  assert.deepEqual(await page.evaluate(({ cost, remaining }) => {
+    const { E, S } = window.__LIFE_GAME;
+    return [S.cost - cost, S.gastricIngestions[0].remaining < remaining];
+  }, before), [45, true]);
+  await close();
 }
 
 async function checkSpecialtyIntake(page) {
@@ -805,6 +846,7 @@ async function main() {
     assert.equal(await page.evaluate(() => window.__LIFE_GAME.beds.length), bedsBefore + 1);
     await checkLavageOrder(page);
     await page.locator('#sheetClose').click();
+    await checkCharcoalOrder(page);
     await checkAuxiliarySearch(page);
     await checkCoOximetry(page);
     await checkIonizedCalcium(page);
@@ -812,7 +854,7 @@ async function main() {
     await checkTroponinState(page);
     await checkVaricealEndoscopy(page);
     assert.deepEqual(errors, []);
-    console.log('Presentation warmup, emergency intake, report reload, action deductions, specialty handoff, expert guidance, gastric lavage, auxiliary test search and diagnostic findings passed.');
+    console.log('Presentation warmup, emergency intake, report reload, action deductions, specialty handoff, expert guidance, toxicology decontamination, auxiliary test search and diagnostic findings passed.');
   } finally {
     await browser.close();
   }

@@ -32,6 +32,21 @@ async function withPage(browser, scenario, legacyInsurance = false) {
   }
 }
 
+async function testArchivedDiseaseTier(page) {
+  await page.evaluate(() => {
+    const spec = window.CASEGEN.generateVersion(7, 15674, 18);
+    localStorage.setItem('life.records', JSON.stringify([{
+      病例名: spec.name, 诊断: spec.name, 患者: spec.patient.name, 结局: '出院', 耗时: 37, 费用: 586,
+      设置: { difficulty: 7 }, 会诊码: window.SHARE.make(window.LIFE.create(spec)),
+    }]));
+  });
+  await page.locator('#lobby [data-act="records"]').click();
+  await page.locator('#sheet.on').getByText('严重低血糖', { exact: true }).click();
+  const summary = page.locator('#detail.on .case-review-summary');
+  assert.equal(await summary.locator('dt:has-text("病种分级") + dd').innerText(), '一级病');
+  assert.equal(await summary.locator('dt:has-text("接诊难度") + dd').innerText(), '7 · 专科首诊');
+}
+
 async function openRules(page) {
   await page.locator('#lobby [data-mode="realism"]').click();
   await page.locator('#sheet.on').getByText('医保与自付', { exact: true }).waitFor();
@@ -504,6 +519,7 @@ async function main() {
   const browser = await launchBrowser();
   try {
     await withPage(browser, testMigration, true);
+    await withPage(browser, testArchivedDiseaseTier);
     await withPage(browser, testFailedDischarge);
     await withPage(browser, testSodiumObservation);
     await withPage(browser, testReviewClearsAfterDischarge);

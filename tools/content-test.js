@@ -342,6 +342,7 @@ const TREAT = {
     if (S._kclN < 4 && S.k < 3.8) { S._kclN++; E.give(S, 'kcl', 20); }
   },
   co(S) {
+    if (S.coHb <= 0.10 && !S.tests.coox) E.orderTest(S, 'coox');
     /* CO 中毒时按病例的 COHb 恢复门槛持续给氧，再评估室内空气。 */
     if ((S.coHb || 0) > 0.10) {
       if (!(S.o2 || S.vent) || (S.fio2 || 0.21) < 0.9) E.ACTIONS.oxygen.apply(S);
@@ -993,10 +994,12 @@ if (require.main === module) {
     assert.equal(unit.cost / unit.dose, pack.cost / pack.dose, `${cell} 与 ${product} 的单位费用应一致`);
   }
   assert.deepEqual(substances.search('罗氏芬').map(s => s.id), ['ceftriaxone']);
-  for (const [brand, generic] of [['先锋必', '头孢哌酮'], ['泰能', '亚胺培南/西司他丁']]) {
-    assert.deepEqual(substances.search(brand), [], brand + ' 不可代开其他药物');
-    assert.deepEqual(substances.searchUnlistedDrugs(brand), [generic]);
+  for (const name of ['先锋必', '头孢哌酮钠']) {
+    assert.deepEqual(substances.search(name).map(s => s.id), ['cefoperazone']);
+    assert.deepEqual(substances.searchUnlistedDrugs(name), []);
   }
+  assert.deepEqual(substances.search('泰能'), [], '泰能不可代开其他药物');
+  assert.deepEqual(substances.searchUnlistedDrugs('泰能'), ['亚胺培南/西司他丁']);
   // 这两个种子在生成器 v3 分别会抽到不相符的老年与 2 型糖尿病体质。
   const young = G.generateVersion(5, 331, 4);
   assert.deepEqual([young.patient.age, young.traits.length, young.traits.some(t => t.id === 'elderly_renal')], [34, 2, false]);

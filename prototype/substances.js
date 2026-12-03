@@ -91,7 +91,8 @@ const DRUGS = [
   ['lidocaine','利多卡因',     '抗心律失常',100,'mg',     36, { e:{hr:-8}, note:'静脉给药用于部分室性心律失常。' }],
   ['adenosine','腺苷',         '抗心律失常',6,  'mg',     40, { on:0, du:1, e:{hr:0}, note:'快速静推可暂时阻断房室传导，用于合适的规则心动过速。', clinicalNote:'复查节律与灌注。高度房室传导阻滞且无有效起搏时避免使用。' }],
   ['atropine', '阿托品',       '抗心律失常',1,  'mg',     18, { on:2, du:40, e:{hr:+20}, note:'用于症状性心动过缓，也可暂时缓解有机磷中毒的支气管分泌过多和心动过缓。' }],
-  ['digoxin',  '地高辛',       '强心',     0.25,'mg',     22, { e:{sv:+8, hr:-6}, note:'强心并减慢房室传导，留意低钾。' }],
+  ['digoxin',  '地高辛',       '强心',     0.25,'mg',     22, { e:{sv:0, hr:0}, note:'强心并减慢房室传导。',
+    clinicalNote:'治疗窗窄，按肾功能和体型评估用量。低钾时心肌更易出现地高辛毒性。' }],
   ['nifedipine','硝苯地平',    '钙拮抗剂', 10, 'mg',     16, { note:'扩张动脉，降低血压。' }],
   ['amlodipine','氨氯地平',    '钙拮抗剂', 5,  'mg',     18, { note:'用于高血压和稳定型心绞痛。' }],
   ['nicardipine','尼卡地平',   '钙拮抗剂', 5,  'mg/h',   42, { e:{svr:-2}, note:'高血压急症；监测低血压与反射性心动过速。', clinicalNote:'重度主动脉瓣狭窄禁用。' }],
@@ -119,7 +120,7 @@ const DRUGS = [
   ['clopidogrel','氯吡格雷',   '抗血小板', 300,'mg',     28, { e:{coag:-0.06}, note:'抗血小板；奥美拉唑可减弱其效果。' }],
   ['ibuprofen','布洛芬',       'NSAID',    400,'mg',     8,  { note:'解热镇痛；留意出血与肾损伤。' }],
   ['naproxen', '萘普生',       'NSAID',    500,'mg',     9,  { note:'解热镇痛；留意出血与肾损伤。' }],
-  ['acetaminophen','对乙酰氨基酚','解热镇痛', 500,'mg',   6,  { note:'解热镇痛；过量可致肝损伤。' }],
+  ['acetaminophen','对乙酰氨基酚','解热镇痛', 500,'mg',   6,  { note:'解热镇痛；过量可致肝损伤。', clinicalNote:'核对复方药中的合计用量。疑似过量时按摄入时间、摄入模式及化验结果评估。' }],
 
   /* —— 电解质 / 酸碱 / 容量 —— */
   ['kcl',      '氯化钾',       '电解质',   20, 'mmol',   12, { r:'静滴', e:{k:+0.95}, note:'禁止静推；外周浓度 ≤40 mmol/L' }],
@@ -162,7 +163,7 @@ const DRUGS = [
   ['metoclopramide','甲氧氯普胺','止吐',   10, 'mg',    9, { e:{gcs:-0.5}, note:'止吐；可引起嗜睡。', clinicalNote:'可引起急性肌张力障碍等锥体外系反应。' }],
   ['domperidone','多潘立酮',   '止吐',     10, 'mg',    9, { r:'口服', on:30, du:240, note:'促进胃排空，缓解恶心呕吐。', clinicalNote:'可能延长 QT 间期。' }],
   ['smectite', '蒙脱石',       '止泻',     3,  'g',     8, { r:'口服', on:30, du:360, note:'吸附性止泻。', clinicalNote:'可影响其他口服药的吸收。' }],
-  ['loperamide','洛哌丁胺',    '止泻',     2,  'mg',    7, { r:'口服', on:45, du:480, adverse:{threshold:5, eff:{hr:-16}}, note:'止泻；滥用可引起严重心脏毒性。' }],
+  ['loperamide','洛哌丁胺',    '止泻',     2,  'mg',    7, { r:'口服', on:45, du:480, adverse:{threshold:5, eff:{hr:-16}}, note:'止泻；临床过量可引起严重心律失常。', clinicalNote:'模拟以心率下降表现过量毒性。' }],
   ['dyphylline','二羟丙茶碱',  '平喘',     0.25,'g',   11, { e:{spo2:+1, hr:+5}, note:'支气管扩张；可加快心率。' }],
   ['clonazepam','氯硝西泮',    '镇静',     1,  'mg',   12, { e:{gcs:-2, rr:-2}, note:'长效苯二氮卓；留意镇静和呼吸抑制。' }],
   ['hydrochlorothiazide','氢氯噻嗪','利尿', 25, 'mg',    8, { r:'口服', on:60, du:720, e:{uo:+0.65, k:-0.3}, note:'利尿降压；留意低血钾。' }],
@@ -180,10 +181,13 @@ const DRUGS = [
   ['doxapram', '多沙普仑',     '呼吸兴奋', 100,'mg',     38, { note:'短时兴奋呼吸中枢。' }],
   ['suxamethonium','琥珀胆碱', '肌松',     100,'mg',     22, { e:{rr:-20, k:+0.35}, note:'去极化肌松；抑制自主呼吸并可升高血钾。' }],
   ['naloxone', '纳洛酮',       '阿片拮抗', 0.4,'mg',     42, { note:'阿片过量解毒，可诱发戒断' }],
-  ['flumazenil','氟马西尼',    '解毒',     0.2,'mg',     55, { note:'苯二氮卓拮抗' }],
+  ['flumazenil','氟马西尼',    '解毒',     0.2,'mg',     55, { note:'可用于逆转已知的苯二氮卓镇静，或治疗经评估的单一苯二氮卓过量。',
+    clinicalNote:'有严重三环类抗抑郁药中毒表现，或苯二氮卓正在控制危及生命的状态时禁用。长期依赖者有戒断和惊厥风险。' }],
 
   /* —— 抗感染 —— */
   ['ceftriaxone','头孢曲松',   '抗菌药',   2,  'g',      86, { e:{infection:-0.85}, note:'第三代头孢，可用于部分重症细菌感染。' }],
+  ['cefoperazone','头孢哌酮', '抗菌药',   2,  'g',      92, { e:{infection:-0.86}, note:'第三代头孢，可用于部分敏感菌所致的呼吸道、尿路及皮肤感染。',
+    clinicalNote:'用药期间及末次给药后 72 小时内避免饮酒，以免发生双硫仑样反应。用药前核对 β-内酰胺过敏史。' }],
   ['nitrofurantoin','呋喃妥因','抗菌药',   100,'mg',    18, { r:'口服', on:45, du:360, e:{infection:-0.70}, note:'用于敏感菌所致的下尿路感染，肾实质中的药物浓度有限。' }],
   ['cephalexin','头孢氨苄',   '抗菌药',   500,'mg',    16, { r:'口服', on:40, du:360, e:{infection:-0.60}, note:'口服一代头孢，可用于部分敏感菌所致的皮肤或下尿路感染。' }],
   ['cefazolin','头孢唑林',    '抗菌药',   2,  'g',     38, { on:20, du:360, e:{infection:-0.82}, note:'静脉一代头孢，可用于敏感的链球菌和甲氧西林敏感金黄色葡萄球菌感染。' }],
@@ -197,8 +201,8 @@ const DRUGS = [
   ['piperacillin','哌拉西林他唑巴坦','抗菌药',4.5,'g',   180,{ skinTest:'penicillin_skin', e:{infection:-1.00}, note:'广谱复方抗生素，覆盖部分铜绿假单胞菌。' }],
 
   /* —— 镇痛 / 镇静 / 精神 —— */
-  ['morphine', '吗啡',         '阿片',     5,  'mg',     12, { note:'用于重度疼痛；留意呼吸抑制。' }],
-  ['fentanyl', '芬太尼',       '阿片',     50, 'μg',     18, { note:'强效镇痛；与镇静药合用可加重呼吸抑制。' }],
+  ['morphine', '吗啡',         '阿片',     5,  'mg',     12, { note:'用于重度疼痛；与酒精或其他镇静药合用可加重呼吸抑制。' }],
+  ['fentanyl', '芬太尼',       '阿片',     50, 'μg',     18, { note:'强效镇痛；与酒精或其他镇静药合用可加重呼吸抑制。' }],
   ['codeine',  '可待因',       '阿片',     30, 'mg',     8,  { r:'口服', note:'口服阿片，部分镇痛效应依赖代谢。' }],
   ['oxycodone','羟考酮',       '阿片',     5,  'mg',     14, { r:'口服', note:'口服阿片，用于中重度疼痛。' }],
   ['hydrocodone','氢可酮',     '阿片',     5,  'mg',     12, { r:'口服', note:'口服镇痛；可引起嗜睡。' }],
@@ -209,12 +213,12 @@ const DRUGS = [
   ['dexmedetomidine','右美托咪定','镇静',  0.5,'μg/kg',  78, { e:{gcs:-3, hr:-10, rr:-1, svr:-0.3}, note:'用于可唤醒镇静；留意心动过缓。' }],
   ['chlorpromazine','氯丙嗪',  '抗精神病', 25, 'mg',     18, { note:'抗精神病；可致低血压，影响儿茶酚胺升压。' }],
   ['clozapine','氯扎平',       '抗精神病', 25, 'mg',     26, { r:'口服', on:45, du:360, note:'抗精神病；留意镇静。', clinicalNote:'可致中性粒细胞减少，用药期间需监测血象。' }],
-  ['cyproheptadine','赛庚啶',  '抗组胺',   4,  'mg',     10, { note:'血清素拮抗，用于 5-HT 综合征' }],
+  ['cyproheptadine','赛庚啶',  '抗组胺',   4,  'mg',     10, { note:'抗组胺药，可引起嗜睡。', clinicalNote:'血清素毒性症状在支持治疗后仍持续时，临床可请毒理专科评估使用。本模拟尚未实现该项拮抗效果。' }],
   ['diphenhydramine','苯海拉明','抗组胺',  25, 'mg',     8,  { e:{gcs:-1.5}, note:'第一代抗组胺药；镇静较明显。' }],
   ['chlorpheniramine','氯苯那敏','抗组胺', 4,  'mg',     6,  { note:'缓解过敏性鼻炎；可引起嗜睡。' }],
   ['cetirizine','西替利嗪',    '抗组胺',   10, 'mg',     7,  { e:{gcs:-0.4}, note:'用于鼻炎和荨麻疹；少数人嗜睡。' }],
   ['loratadine','氯雷他定',    '抗组胺',   10, 'mg',     7,  { e:{gcs:-0.1}, note:'长效抗组胺药，镇静通常较轻。' }],
-  ['dextromethorphan','右美沙芬','镇咳',   15, 'mg',     8,  { r:'口服', on:30, du:240, e:{gcs:-0.4}, adverse:{threshold:3, eff:{gcs:-3, hr:+10}}, note:'镇咳；与部分抗抑郁药合用可增加血清素毒性。' }],
+  ['dextromethorphan','右美沙芬','镇咳',   15, 'mg',     8,  { r:'口服', on:30, du:240, e:{gcs:-0.4}, adverse:{threshold:3, eff:{gcs:-3, hr:+10}}, note:'镇咳；过量可引起意识下降和心动过速。', clinicalNote:'临床与部分抗抑郁药合用会增加血清素毒性风险。本模拟尚未实现该项相互作用。' }],
   ['caffeine', '咖啡因',       '兴奋剂',   200,'mg',     4,  { e:{hr:+9, svr:+0.35, gcs:+0.5}, note:'提高警觉性；可加快心率。' }],
   ['ephedrine', '麻黄碱',      '兴奋剂',   25, 'mg',     8,  { note:'拟交感药，可升压并加快心率。' }],
   ['amphetamine','安非他命',   '兴奋剂',   10, 'mg',     SIMULATION_MATERIAL_COST, null],
@@ -240,7 +244,7 @@ const EXTRA = [
   ['mannitol',         '甘露醇',       '利尿脱水', 250,'mL',     38, { r:'静滴', e:{uo:+1.4, icp:-0.30}, adverse:{threshold:2, eff:{cr:+25}}, note:'渗透性利尿，随输注降低颅压；反复输注蓄积可加重肾损伤。' }],
 
   /* 血管活性 / 强心 */
-  ['nitroprusside',    '硝普钠',       '血管活性', 0.5,'μg/kg/min', 72, { on:1, du:10, e:{svr:-4.0, hr:+4}, adverse:{threshold:4, eff:{lac:+4}}, note:'快速扩血管；监测低血压，高剂量可致氰化物毒性。' }],
+  ['nitroprusside',    '硝普钠',       '血管活性', 0.5,'μg/kg/min', 72, { on:1, du:10, e:{svr:-4.0, hr:+4}, adverse:{threshold:4, eff:{lac:+4}}, note:'快速扩血管；持续监测血压。', clinicalNote:'临床高剂量或长时间输注可致氰化物毒性，模拟以乳酸升高体现风险。' }],
   ['phenylephrine',    '去氧肾上腺素', '血管活性', 100,'μg',     34, { on:1, du:15, e:{svr:+5.0, hr:-3}, note:'纯 α 激动，心动过速时优选' }],
   ['vasopressin',      '血管加压素',   '血管活性', 0.03,'U/min', 88, { on:2, du:20, e:{svr:+4.0}, note:'难治性休克；不依赖肾上腺素能受体' }],
   ['milrinone',        '米力农',       '强心',     50, 'μg/kg',  96, { on:5, du:60, e:{sv:+30, svr:-1.2}, note:'磷酸二酯酶抑制剂，心衰伴肺高压' }],
@@ -251,7 +255,7 @@ const EXTRA = [
   ['procainamide',     '普鲁卡因胺',   '抗心律失常',500,'mg',    42, { on:5, du:90, e:{hr:-10, svr:-0.65}, note:'用于特定室性心律失常；留意低血压。' }],
 
   /* 镇静 / 精神 / 神经 */
-  ['midazolam',        '咪达唑仑',     '镇静',     5,  'mg',     16, { on:1, du:90, e:{gcs:-5, rr:-3, hr:-4}, note:'镇静、止惊；留意呼吸抑制。' }],
+  ['midazolam',        '咪达唑仑',     '镇静',     5,  'mg',     16, { on:1, du:90, e:{gcs:-5, rr:-3, hr:-4}, note:'镇静、止惊；与阿片或酒精合用可加重呼吸抑制。' }],
   ['propofol',         '丙泊酚',       '镇静',     100,'mg',     46, { on:1, du:30, e:{gcs:-6, rr:-5, svr:-1.5}, note:'快速镇静；留意低血压与呼吸抑制。' }],
   ['ketamine',         '氯胺酮',       '镇静',       1,'mg/kg',  42, { r:'缓慢静注', on:1, du:8, e:{gcs:-8, rr:-1, hr:8, svr:1.2}, adverse:{threshold:1.5, eff:{rr:-7}}, note:'短效镇静镇痛，可用于疼痛操作或插管诱导。留意呼吸、心率和血压。' }],
   ['haloperidol',      '氟哌啶醇',     '抗精神病', 5,  'mg',     22, { e:{gcs:-2}, note:'治疗重度激越；留意镇静。', clinicalNote:'可延长 QT 间期。' }],
@@ -274,11 +278,11 @@ const EXTRA = [
   /* 解毒 */
   ['nacetylcysteine',  'N-乙酰半胱氨酸','解毒与拮抗',  150,'mg/kg',  120,{ note:'本模拟的抗肝损作用限于对乙酰氨基酚中毒，通过恢复谷胱甘肽帮助清除毒性代谢物。', clinicalNote:'早期非对乙酰氨基酚性急性肝衰也有临床研究。' }],
   ['pralidoxime',      '碘解磷定',     '解毒与拮抗',    1,  'g',      76, { note:'有机磷中毒时可复活部分受抑的胆碱酯酶，配合阿托品使用。' }],
-  ['fomepizole',       '甲吡唑',       '解毒与拮抗',    15, 'mg/kg',  420,{ clinicalNote:'甲醇及乙二醇中毒的特异性解毒效果。' }],
-  ['sodium_thiosulfate','硫代硫酸钠',  '解毒与拮抗',    12.5,'g',     58, { clinicalNote:'氰化物中毒的特异性解毒效果。' }],
+  ['fomepizole',       '甲吡唑',       '解毒与拮抗',    15, 'mg/kg',  420,{ note:'临床用于甲醇及乙二醇中毒，抑制毒性代谢物生成。', clinicalNote:'本模拟尚未实现上述中毒和对应解毒效果。' }],
+  ['sodium_thiosulfate','硫代硫酸钠',  '解毒与拮抗',    12.5,'g',     58, { note:'临床可用于氰化物中毒的联合解毒。', clinicalNote:'本模拟尚未实现其氰化物解毒效果。' }],
   ['lactulose',        '乳果糖',       '解毒与拮抗',    30, 'mL',     16, { r:'口服', note:'肝衰病例中减轻部分肝性脑病表现。所示起效与维持时间为模拟参数。' }],
   ['idarucizumab', '依达赛珠单抗', '解毒与拮抗', 5, 'g', 18000, { on:1, du:60, e:{dabigatranBinding:1.25}, rescue:true, imported:true, coverage:'selfPay', note:'特异性结合达比加群，用于相关危及生命或不可控出血。' }],
-  ['digoxinFab', '地高辛免疫 Fab', '解毒与拮抗', 4, '瓶', 32000, { on:1, du:60, e:{digoxinBinding:1.25}, rescue:true, imported:true, coverage:'selfPay', billingStep:1, note:'结合游离地高辛，减轻严重传导障碍与高钾。治疗后复查心电图和血钾。' }],
+  ['digoxinFab', '地高辛免疫 Fab', '解毒与拮抗', 4, '瓶', 32000, { on:1, du:60, e:{digoxinBinding:2}, rescue:true, imported:true, coverage:'selfPay', billingStep:1, note:'结合游离地高辛，减轻严重传导障碍与高钾。治疗后复查心电图和血钾。' }],
   ['glucarpidase', 'Glucarpidase（羧肽酶 G2）', '解毒与拮抗', 50, 'U/kg', 80000, { on:1, du:60, e:{mtxCleavage:5}, rescue:true, imported:true, coverage:'selfPay', note:'高剂量甲氨蝶呤因肾损伤延迟清除时，迅速降低血浆药物浓度。继续细胞保护及肾脏支持，采用色谱法复查。' }],
   ['leucovorin', '亚叶酸钙', '解毒与拮抗', 100, 'mg', 140, { on:1, du:60, e:{mtxCellProtection:0.65}, note:'用于甲氨蝶呤救援中的细胞保护。与 Glucarpidase 给药至少间隔 2 小时。' }],
 
@@ -357,7 +361,7 @@ const INTERACTIONS = [
   // Repeated-dose threshold supported by the day-three INR rise in PMID 21191575.
   { a:'华法林', b:'对乙酰氨基酚', sev:'minor', eff:{ coag:-0.08 }, acetaminophenCourse:{ dailyMg:2000, days:3 },
     note:'连续多日较大剂量对乙酰氨基酚可升高 INR' },
-  { a:'地高辛', b:'维拉帕米', sev:'major', eff:{ hr:-10, k:0.15 }, note:'维拉帕米升高地高辛浓度，可致中毒' },
+  { a:'地高辛', b:'维拉帕米', sev:'major', eff:{ hr:-10, k:0.15 }, note:'合用可增强房室传导抑制。维拉帕米在临床还可升高地高辛浓度。' },
   { a:'地高辛', b:'呋塞米', sev:'major', eff:{}, note:'利尿造成的低钾会增加地高辛心脏毒性，注意监测血钾' },
   { a:'氯吡格雷', b:'奥美拉唑', sev:'major', eff:{}, note:'奥美拉唑减少氯吡格雷活化' },
   { a:'华法林', b:'泮托拉唑', sev:'minor', eff:{}, note:'已有 INR 升高报告，合用期间复查 INR 并留意出血' },
@@ -378,6 +382,9 @@ const INTERACTIONS = [
   { a:'纳洛酮', b:'吗啡', sev:'major', eff:{}, note:'拮抗阿片，可诱发急性戒断与躁动' },
   { a:'氟马西尼', b:'咪达唑仑', sev:'major', eff:{}, note:'拮抗苯二氮卓，可能诱发癫痫' },
   { a:'头孢曲松', b:'华法林', sev:'minor', eff:{ coag:-0.08 }, note:'抗生素改变肠道菌群，维生素 K 合成减少' },
+  // CEFOBID 美国说明书记载，给药后 72 小时内饮酒可出现双硫仑样反应。
+  { a:'头孢哌酮', b:'乙醇', sev:'moderate', eff:{}, alcoholReaction:true,
+    note:'头孢哌酮给药后 72 小时内饮酒可出现双硫仑样反应，如潮红、出汗、头痛和心动过速。' },
   { a:'去甲肾上腺素', b:'氯丙嗪', sev:'minor', eff:{ svr:-2 }, note:'α 阻滞削弱升压效果' },
   { a:'复方口服避孕药', b:'尼古丁', sev:'major', eff:{ coag:+0.06 }, note:'模拟雌激素与吸烟相关的血栓风险叠加' },
 
@@ -446,6 +453,7 @@ const ROUTE_MAP = {
     pediatricDose:{ indication:'analgesia', perKg:15, maxDose:1000 } },
     { r:'栓剂', d:500, on:20, du:240 }],
   ceftriaxone:[{ r:'静滴', d:2,  on:20, du:120 }, { r:'肌注', d:1,  on:30, du:180 }],
+  cefoperazone:[{ r:'静滴', d:2, on:20, du:240, infusionMinutes:30 }, { r:'肌注', d:1, on:30, du:240 }],
   azithromycin:[{ r:'口服', d:500, on:50, du:720 }, { r:'静滴', d:500, on:30, du:720 }],
   levofloxacin:[{ r:'静滴', d:500,on:20, du:120 }, { r:'口服', d:500,on:40, du:240 }],
   octreotide: [{ r:'静推', d:50, on:5, du:120 },
@@ -465,6 +473,7 @@ const ROUTE_MAP = {
   fibrinogenConcentrate: [{ r:'静滴', infusionMinutes:10, maxDose:8 }],
   cryoprecipitate: [{ r:'输血', infusionMinutes:25, maxDose:20 }],
   idarucizumab: [{ r:'静滴', infusionMinutes:5, maxDose:5 }],
+  digoxin: [{ r:'缓慢静注', infusionMinutes:5 }],
   digoxinFab: [{ r:'静滴', infusionMinutes:20, maxDose:20 }],
   glucarpidase: [{ r:'静滴', infusionMinutes:2, maxDose:50 }],
   leucovorin: [{ r:'静滴', infusionMinutes:10, maxDose:500 }],
@@ -513,9 +522,9 @@ const FOODS = [
   ['water',       '水',         { freeWater:+0.24, vol:+0.06 },           2],
   ['cola',        '可乐',       { freeWater:+0.23, vol:+0.07, glu:+3.2, hr:+1.5 }, 5, { on:8, du:75 }],
   ['milk',        '牛奶',       { freeWater:+0.17, vol:+0.06, glu:+1.1, ca:+0.06, k:+0.05 }, 5],
-  ['beer',        '啤酒',       { freeWater:+0.25, vol:+0.07, glu:+0.8, gcs:-0.6 }, 8],
-  ['wine',        '红酒',       { freeWater:+0.10, vol:+0.03, glu:+0.2, gcs:-0.7 }, 18],
-  ['vodka',       '伏特加',     { freeWater:+0.025, vol:+0.01, gcs:-0.7 }, 12],
+  ['beer',        '啤酒',       { freeWater:+0.25, vol:+0.07, glu:+0.8 }, 8, { ethanolGrams:13 }],
+  ['wine',        '红酒',       { freeWater:+0.10, vol:+0.03, glu:+0.2 }, 18, { ethanolGrams:14 }],
+  ['vodka',       '伏特加',     { freeWater:+0.025, vol:+0.01 }, 12, { ethanolGrams:14 }],
   ['soup',        '汤',         { freeWater:+0.07, vol:+0.22, na:+0.5 },  5],
   ['chicken',     '鸡肉',       { k:+0.07 },                             12],
   ['pork',        '猪肉',       { k:+0.08 },                             12],
@@ -646,7 +655,8 @@ function build() {
   }
   for (const [id, n, eff, cost, opt] of FOODS) {
     out.push({ id, n, cls: '食物/饮料', route: '口服', dose: 1, unit: '份',
-               onset: opt?.on ?? 20, dur: opt?.du ?? 120, cost, eff, note: '', kind: 'food' });
+               onset: opt?.on ?? 20, dur: opt?.du ?? 120, cost, eff, note: '', kind: 'food',
+               ...(opt?.ethanolGrams ? { ethanolGrams: opt.ethanolGrams } : {}) });
   }
   return out;
 }
@@ -759,7 +769,7 @@ const ALIASES = {
 };
 
 const ALL = build();
-const UNLISTED_DRUGS = ['头孢哌酮', '亚胺培南/西司他丁', '硝酸异山梨酯', '西咪替丁',
+const UNLISTED_DRUGS = ['亚胺培南/西司他丁', '硝酸异山梨酯', '西咪替丁',
   '曲马多', '青霉素', '碘赛罗宁', '可的松', '垂体后叶素'];
 
 function byId(id) { return ALL.find(x => x.id === (id === 'paracetamol' ? 'acetaminophen' : id)); }
@@ -819,6 +829,25 @@ function advanceWarfarin(S, minutes) {
   updateWarfarin(S, load, factors);
 }
 
+const DIGOXIN_LEVEL_PER_LOAD = 6.1;
+
+function digoxinLevel(S) {
+  return DIGOXIN_LEVEL_PER_LOAD * (S.digoxinLoad || 0);
+}
+
+function digoxinLoadForDose(S, milligrams) {
+  const { weight, height, age } = S.patient ?? {};
+  const bodyWeight = Number.isFinite(weight) && weight > 0 ? weight : 70;
+  const effectiveWeight = age >= 18 && height >= 120 ? Math.min(bodyWeight, 22 * (height / 100) ** 2) : bodyWeight;
+  // 用估计有效体重计算模拟分布容积。旧病例负荷 1 对应游离读数 6.1 ng/mL。
+  const volume = 5 * Math.max(2, effectiveWeight);
+  return milligrams * 1000 / (volume * DIGOXIN_LEVEL_PER_LOAD);
+}
+
+function digoxinToxicActivity(load) {
+  return Math.min(1.6, Math.max(0, (load - 0.28) / 0.72));
+}
+
 function applyRescueEffect(S, key, amount) {
   if (!(amount > 0 && Number.isFinite(amount))) return;
   // 按体重给药的救援效应用血浆浓度衡量，按体重折算已送入的总量。
@@ -843,9 +872,11 @@ function applyRescueEffect(S, key, amount) {
       break;
     case 'digoxinBinding':
       if (S.digoxinLoad > 0) {
-        const bound = Math.min(S.digoxinLoad, amount);
-        S.digoxinLoad -= bound;
-        S.k = Math.max(1.2, S.k - 0.95 * bound);
+        const before = digoxinToxicActivity(S.digoxinLoad);
+        // FDA DigiFab 说明书每瓶约可结合 0.5 mg 地高辛；输注中按已给入的部分结算。
+        S.digoxinLoad = Math.max(0, S.digoxinLoad - digoxinLoadForDose(S, amount));
+        const relieved = before - digoxinToxicActivity(S.digoxinLoad);
+        S.k = Math.max(1.2, S.k - 0.95 * relieved);
       }
       break;
     case 'mtxCleavage':
@@ -872,7 +903,7 @@ function applyRescueEffect(S, key, amount) {
 
 const API = { ALL, INTERACTIONS, ALIASES, DRUGS: ALL.filter(x => x.kind === 'drug'), FOODS: ALL.filter(x => x.kind === 'food'),
               CODEX, byId, byClass, aliasesFor, search, searchUnlistedDrugs, CLS, infusionMinutesFor, applyRescueEffect,
-              isRescueInfusionEffect, warfarinEffect, advanceWarfarin };
+              isRescueInfusionEffect, warfarinEffect, advanceWarfarin, digoxinLevel, digoxinLoadForDose, digoxinToxicActivity };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.SUBSTANCES = API;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

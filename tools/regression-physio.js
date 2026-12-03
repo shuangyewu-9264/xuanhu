@@ -12,6 +12,8 @@ try { const _E = require('../prototype/engine.js'); _E.setIdentity && _E.setIden
 const G = globalThis.CASEGEN;
 
 const assert = require('node:assert/strict');
+const out = [];
+function check(name, ok, detail) { out.push({ name, ok, detail }); }
 
 function shockWithSuccessfulDraw(S) {
   assert.equal(E.defibChargeRemaining(S), 0);
@@ -20,6 +22,71 @@ function shockWithSuccessfulDraw(S) {
     Math.random = () => 0;
     E.ACTIONS.defib.apply(S);
   } finally { Math.random = random; }
+}
+
+{
+  const I = require('../prototype/intake.js');
+  const make = () => E.create(G.generate(6, 502, ['apap']));
+  const discover = S => I.ask(S, 'witness', 'medications');
+  const treatment = E.ACTIONS.activated_charcoal;
+  const S = make();
+  assert.equal(E.charcoalAssessment(S).status, 'history');
+  const known = discover(S).evidence.find(entry => entry.kind === 'oralPoisonIngestion');
+  assert.equal(known.minutesBefore, -S.gastricIngestions[0].ingestedAt / 60);
+  assert.equal(E.lavageAssessment(S).status, 'not-indicated');
+
+  for (const [conditions, blocker] of [
+    [{ gcs: 12 }, 'airway'], [{ seizure: 0.21, vent: 1 }, 'airway'],
+    [{ map: 62 }, 'resuscitation'], [{ spo2: 88 }, 'resuscitation'],
+    [{ bleedingSites: { bleed: 0.2 } }, 'contraindicated'], [{ t: 4 * 3600 }, 'no-target'],
+  ]) {
+    const bed = make();
+    discover(bed);
+    Object.assign(bed, conditions);
+    assert.equal(E.charcoalAssessment(bed).status, blocker);
+    treatment.apply(bed);
+    assert.equal(bed.charcoalAt, null);
+    assert.equal(bed.cost, S.cost);
+    assert.deepEqual(bed.gastricIngestions, S.gastricIngestions);
+  }
+
+  const control = make();
+  const dose = S.gastricIngestions[0].remaining;
+  const absorbed = S.apapLoad;
+  const costBefore = S.cost;
+  assert.equal(E.charcoalAssessment(S).status, 'ready');
+  treatment.apply(S);
+  assert.equal(S.charcoalAt, 0);
+  assert.equal(S.apapLoad, absorbed);
+  assert.equal(S.gastricIngestions[0].remaining + S.gastricIngestions[0].removed, dose);
+  assert.ok(S.gastricIngestions[0].remaining < dose);
+  assert.equal(S.cost - costBefore, treatment.cost);
+  assert.equal(E.lavageAssessment(S).status, 'decontaminated');
+  const restored = make();
+  E.restorePatient(restored, JSON.parse(JSON.stringify(S)));
+  assert.equal(E.charcoalAssessment(restored).status, 'completed');
+  assert.deepEqual(restored.gastricIngestions, S.gastricIngestions);
+  treatment.apply(S);
+  assert.equal(S.cost - costBefore, treatment.cost);
+  E.tick(S, 60);
+  E.tick(control, 60);
+  assert.ok(S.apapLoad < control.apapLoad);
+
+  const exceptional = G.generate(6, 502, ['apap']);
+  exceptional.init.gastricIngestions[0].lavageException = true;
+  const exceptionalBed = E.create(exceptional);
+  assert.equal(E.lavageAssessment(exceptionalBed).status, 'ready');
+  check('单次活性炭按问诊、气道与近期胃内暴露启动', true, '仅吸附胃内残留，读档保留已执行处置');
+}
+
+{
+  const S = E.create(G.generate(6, 123, ['organophosphate']));
+  assert.ok(S.cholinergic > 0.8 && S.shuntSrc.op > 0.2);
+  const initial = S.spo2;
+  E.tick(S, 0.2);
+  G.step(S, 0.2, E);
+  assert.ok(Math.abs(S.spo2 - initial) < 1, '胆碱能负荷从入院首帧就作用于氧合');
+  check('有机磷入院首帧带定胆碱能负荷', true, `入院血氧 ${initial.toFixed(1)}%`);
 }
 
 {
@@ -111,9 +178,6 @@ for (const recovering of [false, true]) {
   assert.match(S.log.at(-1)[1], /三环类.*不推荐体外清除/);
   assert.equal(S.log.at(-1)[2], 'warn');
 }
-
-const out = [];
-function check(name, ok, detail) { out.push({ name, ok, detail }); }
 
 {
   const exposure = { id: 'apap', route: '口服', minutesBefore: 15, remaining: 0.25 };
@@ -349,7 +413,7 @@ function check(name, ok, detail) { out.push({ name, ok, detail }); }
   const waiting = E.dischargeCheck(apap);
   apap.t = 2 * 3600;
   check('对乙酰氨基酚中毒的留观时限', waiting.observationEndsAt === apap.t &&
-    waiting.reasons.some(reason => reason.includes('肝损窗口')) && E.dischargeCheck(apap).observationEndsAt === null,
+    waiting.reasons.some(reason => reason.includes('2 个模拟小时')) && E.dischargeCheck(apap).observationEndsAt === null,
     '提前等待，到满两小时结束');
 
   const stemi = E.create(G.generate(1, 123, ['stemi']));
@@ -1405,10 +1469,16 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
   E.ACTIONS.oxygen.apply(poisoned);
   advance(poisoned, 194 * 60);
   const treated = poisoned.coHb < 0.10 && poisoned.gcs === 15 && !E.dischargeCheck(poisoned).ok;
+  E.orderTest(poisoned, 'coox');
   E.ACTIONS.oxygen_off.apply(poisoned);
   advance(poisoned, 6 * 60);
-  check('一氧化碳病例可经给氧、撤氧和观察恢复', treated && poisoned.running && E.dischargeCheck(poisoned).ok,
-    `入院 200 分钟，COHb ${(poisoned.coHb * 100).toFixed(1)}%，室内空气 SpO₂ ${poisoned.spo2.toFixed(1)}%`);
+  check('COHb 已下降但复查报告尚未出具时需继续观察', !E.dischargeCheck(poisoned).ok);
+  advance(poisoned, 4 * 60);
+  E.pollTests(poisoned);
+  check('一氧化碳病例给氧后可凭共氧报告和意识恢复结案', treated && poisoned.running && E.dischargeCheck(poisoned).ok,
+    `COHb ${(poisoned.coHb * 100).toFixed(1)}%，室内空气 SpO₂ ${poisoned.spo2.toFixed(1)}%`);
+  poisoned.gcs = 14;
+  check('一氧化碳病例仍有意识障碍时，即使共氧结果达标也需继续评估', !E.dischargeCheck(poisoned).ok);
 
   function obstructed(flow, chronic = false) {
     const scenario = G.generate(2, 101, ['asthma']);

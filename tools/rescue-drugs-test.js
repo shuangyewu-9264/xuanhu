@@ -109,6 +109,77 @@ function stabilizeBleed(S) {
   assert.ok(lab(S, 'ecg').rows.every(row => row.label !== '房室传导'));
 }
 
+/* 院内地高辛与既有中毒使用同一游离负荷，按实际静注和 Fab 给入量变化。 */
+{
+  const create = (initial = {}, identity = {}) => E.create({ id: 'ward-digoxin',
+    prehospitalAccess: { type: 'cvc', side: 'right' }, init: { ...G.BASE, ...initial } },
+  { name: '测试患者', sex: '男', age: 45, height: 172, weight: 70, ...identity });
+  const normal = create();
+  const smaller = create({}, { weight: 45 });
+  const renal = create({ renalFactor: 0.2 });
+  const partial = create();
+  const stopped = create();
+  const control = create();
+  for (const S of [normal, smaller, renal, partial, stopped]) {
+    const order = E.orderMedication(S, 'digoxin');
+    assert.ok(order.ok, order.reason);
+    assert.equal(S.given.at(-1).infusionMinutes, 5);
+    assert.equal(substances.digoxinLevel(S), 0);
+  }
+  assert.ok(E.stopInfusion(stopped, stopped.pk.at(-1)));
+  for (const S of [normal, smaller, renal, partial, stopped, control]) advance(S, 2.5);
+  assert.ok(E.stopInfusion(partial, partial.pk.at(-1)));
+  for (const S of [normal, smaller, renal, partial, stopped, control]) advance(S, 7.5);
+  const therapeutic = substances.digoxinLevel(normal);
+  assert.ok(therapeutic > 0.5 && therapeutic < 1);
+  assert.ok(substances.digoxinLevel(smaller) > therapeutic);
+  assert.ok(Math.abs(substances.digoxinLevel(partial) / therapeutic - 0.5) < 0.01);
+  assert.equal(substances.digoxinLevel(stopped), 0);
+  assert.ok(normal.mod.hr < control.mod.hr && normal.mod.sv > control.mod.sv);
+  assert.ok(Math.abs(normal.k - control.k) < 0.01);
+  for (const S of [normal, renal]) advance(S, 6 * 60);
+  assert.ok(substances.digoxinLevel(renal) > substances.digoxinLevel(normal));
+  assert.ok(lab(normal, 'digoxin_level').values.digoxinLevel > 0.5, '输注和旧通用药效结束后仍可检出');
+
+  const toxic = create();
+  for (let i = 0; i < 5; i += 1) assert.equal(E.give(toxic, 'digoxin'), 0.25);
+  advance(toxic, 20);
+  const unbound = substances.digoxinLevel(toxic);
+  assert.ok(unbound > 3);
+  assert.ok(lab(toxic, 'ecg').rows.some(row => row.label === '房室传导'));
+  assert.equal(E.give(toxic, 'digoxinFab'), 4);
+  advance(toxic, 10);
+  assert.ok(E.stopInfusion(toxic, toxic.pk.find(order => order.id === 'digoxinFab')));
+  const afterPartialFab = substances.digoxinLevel(toxic);
+  assert.ok(afterPartialFab > 0.4 && afterPartialFab < 1.2);
+  assert.equal(E.give(toxic, 'digoxinFab', 1), 1);
+  advance(toxic, 22);
+  assert.equal(lab(toxic, 'digoxin_level').values.digoxinLevel, 0);
+  assert.ok(lab(toxic, 'ecg').rows.every(row => row.label !== '房室传导'));
+
+  const legacy = create();
+  const legacyWithFab = create();
+  for (const S of [legacy, legacyWithFab]) {
+    S.given.push({ id: 'digoxin', route: '静推', d: 0.25, t: 0 });
+    S.t = 3600;
+    delete S.digoxinKineticsVersion;
+  }
+  legacyWithFab.given.push({ id: 'digoxinFab', route: '静滴', d: 1, t: 1200, infusionMinutes: 20, stoppedAt: 1500 });
+  E.restorePatient(legacy);
+  E.restorePatient(legacyWithFab);
+  const migrated = substances.digoxinLevel(legacy);
+  assert.ok(migrated > 0.5 && migrated < 1);
+  assert.ok(Math.abs(substances.digoxinLevel(legacyWithFab) / migrated - 0.5) < 0.01);
+  E.restorePatient(legacy);
+  assert.equal(substances.digoxinLevel(legacy), migrated);
+
+  const legacyAdmission = bed('digoxinTox');
+  legacyAdmission.digoxinLoad = 0.22;
+  delete legacyAdmission.digoxinKineticsVersion;
+  E.restorePatient(legacyAdmission);
+  assert.equal(legacyAdmission.digoxinLoad, 0.22);
+}
+
 {
   const S = bed('mtxDelayed');
   assert.ok(intake.ask(S, 'records', 'medications').evidence.some(fact => fact.text.includes('48 小时')));

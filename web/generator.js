@@ -13,7 +13,7 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 18;
+const VERSION = 19;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const SPECIALIST_CASES_VERSION = 9;
@@ -25,6 +25,8 @@ const VARICEAL_BLEEDING_VERSION = 15;
 const VARICEAL_COMPANIONS_VERSION = 16;
 const PEDIATRIC_ADMISSIONS_VERSION = 17;
 const GRADED_CASES_VERSION = 18;
+const RECENT_ALCOHOL_EXPOSURE_VERSION = 19;
+const ORAL_POISON_EVIDENCE_VERSION = 19;
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
@@ -566,7 +568,7 @@ const MODULES = [
     ],
     goal:['心率 ≥60','血氧 ≥94%','毒蕈碱样症状缓解'], minDischargeHR:60,
     check:S=>[ (1-(S.acheActivity==null?1:S.acheActivity))>0.25 ? '胆碱酯酶活性仍低，需继续复查' : null ].filter(Boolean),
-    hint:'阿托品对抗毒蕈碱样症状，碘解磷定复活胆碱酯酶。先给氧再解毒。',
+    hint:'同步支持氧合、通气，并评估阿托品和解磷定。喷洒暴露需核实皮肤污染与院前去污。',
     advance(S, dtMin, E) {
       const pra = E.drugActivity(S, 'pralidoxime');
       const atro = E.drugActivity(S, 'atropine');
@@ -597,10 +599,10 @@ const MODULES = [
       [240, '院前病史', '吞服约 20 片对乙酰氨基酚。', 'medications'],
       [null, '院前病史', '服药后出现恶心。'],
     ],
-    goal:['尽早使用解毒剂','观察 2 小时无肝损证据','乳酸达标并复评肌酐'],
+    goal:['尽早评估使用解毒剂','模拟留观后复评肝损与凝血','乳酸达标并复评肌酐'],
     measures: { cr: 130, coag: 0.60 },
-    ...observeAfter(() => 0, 2 * 3600, '对乙酰氨基酚中毒需观察 2 小时（肝损窗口）'),
-    hint:'早期没有症状不等于安全。N-乙酰半胱氨酸越早给越有效，8 小时后疗效明显下降。',
+    ...observeAfter(() => 0, 2 * 3600, '对乙酰氨基酚中毒需留观至少 2 个模拟小时，并复评肝损与凝血'),
+    hint:'核实摄入时间、药量与制剂，尽早评估使用 N-乙酰半胱氨酸。延迟就诊仍需评估解毒与肝功能。',
     advance(S, dtMin, E) {
       const nac = E.drugActivity(S, 'nacetylcysteine');
       /* NAPQI 生成（CYP 2E1）→ 与 GSH 结合解毒；GSH 耗竭后与肝细胞蛋白共价结合 */
@@ -829,10 +831,13 @@ const MODULES = [
       [null, '现场人员转述', '在通风不良的房间使用燃气热水器。', 'medications'],
       [null, '现场人员转述', '离开现场前，患者反应变慢。'],
     ],
-    goal:['意识和氧输送改善','复查血液共氧测定，本例出院目标 COHb ≤10%'],
-    check:(S, issue = dischargeReason)=> S.coHb > 0.10 ?
-      [issue(`碳氧血红蛋白 ${S.coHb < 0.1005 ? '略高于 10' : (S.coHb * 100).toFixed(1)}%，本例出院目标 ≤10%`, S.coHb > 0.15)] : [],
-    hint:'脉搏血氧仪会骗人——SpO₂ 看着正常，但携氧的血红蛋白被一氧化碳占住了。高流量氧是解药。',
+    goal:['给氧并复评意识，GCS 恢复至 15 分','复查血液共氧测定，本例结案目标 COHb ≤10%'],
+    check(S, issue = dischargeReason) {
+      if (S.coHb > 0.10) return [issue(`碳氧血红蛋白 ${S.coHb < 0.1005 ? '略高于 10' : (S.coHb * 100).toFixed(1)}%，本例出院目标 ≤10%`, S.coHb > 0.15)];
+      const measured = root.LIFE?.knownResults(S).cohb?.value;
+      return Number.isFinite(measured) && measured <= 10 ? [] : [issue('需复查血液共氧测定，确认 COHb 已回落至本例目标')];
+    },
+    hint:'普通指夹血氧可以正常。尽快给予高浓度氧，用血液共氧测定复查暴露程度，并反复查意识、评估心脏受累。',
   },
 
   {
@@ -971,7 +976,7 @@ const MODULES = [
     ],
     goal:['QRS 变窄','意识恢复','心率 < 120'],
     check:(S, issue = dischargeReason)=> S.tca > 0.25 ? [issue('三环类毒性仍高（QRS 增宽）', S.tca > 0.55)] : [],
-    hint:'三环类过量的解药不是"洗胃"，而是碳酸氢钠——碱化血液能窄化 QRS、止住室性心律失常。',
+    hint:'三环类中毒出现 QRS 增宽、低血压或室性心律失常时，优先评估静脉碳酸氢钠，并复评心电图和血气。',
     advance(S, dtMin){
       S.tca = Math.max(0, (S.tca == null ? 0.78 : S.tca) - 0.0006 * dtMin);   // 自身清除极慢
       S.qrsWide = Math.max(S.qrsWide || 0, S.tca);
@@ -1249,10 +1254,6 @@ const MODULES = [
     ...observeAfter(S => lastInfusionEnd(S, 'digoxinFab'), 10 * 60, 'Fab 输注结束后观察未满 10 分钟',
       (S, issue = dischargeReason) => S.digoxinLoad > 0.18 ? [issue('地高辛相关心脏毒性仍明显', true)] : []),
     hint:'核对地高辛用药，复查心电图、血钾、肾功能及地高辛浓度。免疫 Fab 结合游离地高辛，之后监测心率与血钾。',
-    advance(S, minutes) {
-      S.digoxinLoad *= Math.exp(-Math.LN2 * minutes / 1750);
-      S.k = Math.min(9.8, S.k + 0.011 * S.digoxinLoad * minutes);
-    },
   },
   {
     id:'mtxDelayed', name:'甲氨蝶呤延迟清除', tag:'mtxDelayed', weight:1, since:5, ageRange:[23, 73],
@@ -1582,6 +1583,9 @@ const traumaIds = new Set(['ptx', 'trauma', 'tamponade', 'spleen', 'tbi']);
 const episodeNames = new Set(['肺部感染', '胸部外伤', '头部外伤', '腹部钝性外伤', '骨盆骨折', '密闭空间火灾']);
 const pregnancyNotes = new Set(['早孕', '妊娠 34 周', '旧版产科记录与患者资料或孕周记录存在冲突']);
 const diabetesTypes = new Set(['1 型糖尿病', '2 型糖尿病']);
+const alcoholExposureCases = new Set([
+  'sepsis', 'pyelonephritis', 'communityPneumonia', 'cellulitis', 'skinAbscess', 'obstructivePyelonephritis',
+]);
 const traumaScene = {
   ptx: '发生道路交通事故，胸部受伤。',
   trauma: '发生摩托车事故，右大腿受伤。',
@@ -1601,7 +1605,26 @@ function gastricIngestionsFor(cases, seed) {
   }));
 }
 
-function makeAdmission(modules, patient, additionalHistory, diabetesType, gastricIngestions) {
+function recentAlcoholExposure(seed, moduleId, admission) {
+  if (!alcoholExposureCases.has(moduleId) || admission.background.some(item => pregnancyNotes.has(item))) return null;
+  // 独立抽样，保留同种子的病种组合与患者资料。
+  const draw = mulberry32(seed ^ 0x2c2947cf);
+  if (draw() >= 0.20) return null;
+  const drinks = [
+    [26, '两罐 330 mL 的啤酒'], [30, '两杯葡萄酒，每杯约 150 mL'],
+    [33, '约 100 mL 白酒'], [40, '两罐 500 mL 的啤酒'],
+  ];
+  const [grams, drink] = drinks[Math.floor(draw() * drinks.length)];
+  const minutesBeforeArrival = 30 + 30 * Math.floor(draw() * 3);
+  admission.history.push({
+    moduleId, minutesBefore: minutesBeforeArrival, source: '病史回顾', section: 'medications',
+    kind: 'recentAlcoholExposure', text: `和家人一起吃饭时喝了${drink}。`,
+  });
+  admission.history.sort((a, b) => (b.minutesBefore ?? 0) - (a.minutesBefore ?? 0));
+  return { grams, minutesBeforeArrival };
+}
+
+function makeAdmission(modules, patient, additionalHistory, diabetesType, gastricIngestions, genVersion) {
   const demographics = { sexReq: patient.sex, ageLo: patient.age, ageHi: patient.age };
   const ids = new Set(modules.map(m => m.id));
   const trauma = modules.filter(m => traumaIds.has(m.id));
@@ -1643,7 +1666,9 @@ function makeAdmission(modules, patient, additionalHistory, diabetesType, gastri
       if (m.id === 'ectopic' && unclearPregnancy && source === '患者自述') continue;
       if (m.id === 'hhs' && (unclearDiabetes || ids.has('hyponatremia')) && text === '近几天饮水少。') continue;
       if (m.id === 'myxedema' && (unclearThyroid || ids.has('heatstroke'))) text = text.replace('、皮肤干冷', '');
-      history.push({ moduleId: m.id, minutesBefore, source, text, ...(section ? { section } : {}) });
+      const kind = genVersion >= ORAL_POISON_EVIDENCE_VERSION && ingestion && section === 'medications'
+        ? 'oralPoisonIngestion' : null;
+      history.push({ moduleId: m.id, minutesBefore, source, text, ...(section ? { section } : {}), ...(kind ? { kind } : {}) });
     }
   }
   history.sort((a, b) => (b.minutesBefore ?? 0) - (a.minutesBefore ?? 0));
@@ -1678,8 +1703,8 @@ function historyTime(minutes) {
 function admissionNarrative(spec) {
   const admission = spec?.admission;
   if (!admission) return spec?.complaint || '';
-  const lines = admission.history.map(({ minutesBefore, source, text }) =>
-    `${historyTime(minutesBefore)} · ${source} · ${text}`);
+  const lines = admission.history.filter(entry => entry.kind !== 'recentAlcoholExposure')
+    .map(({ minutesBefore, source, text }) => `${historyTime(minutesBefore)} · ${source} · ${text}`);
   const pregnancy = admission.background.filter(item => pregnancyNotes.has(item));
   const background = admission.background.filter(item => !pregnancyNotes.has(item));
   if (pregnancy.length) lines.push('本次妊娠情况 · ' + pregnancy.join('、'));
@@ -2070,7 +2095,7 @@ function generateCase(difficulty, seed, only, genVersion) {
   const names = primary.map(m => m.name).join(' + ');
   const gastricIngestions = genVersion >= GASTRIC_INGESTION_VERSION ? gastricIngestionsFor(cases, actualSeed) : [];
   if (gastricIngestions.length) init.gastricIngestions = gastricIngestions;
-  const admission = makeAdmission(primary, patient, additionalHistory, diabetesType, gastricIngestions);
+  const admission = makeAdmission(primary, patient, additionalHistory, diabetesType, gastricIngestions, genVersion);
   if (graded && !child) {
     const risk = MICROBIOLOGY?.resistanceHistory?.({
       caseId:'gen', tags, afTrigger:init.afTrigger, seed:actualSeed, difficulty:intakeDifficulty, age, genVersion,
@@ -2084,6 +2109,8 @@ function generateCase(difficulty, seed, only, genVersion) {
       admission.history.sort((a, b) => (b.minutesBefore ?? 0) - (a.minutesBefore ?? 0));
     }
   }
+  const alcoholExposure = genVersion >= RECENT_ALCOHOL_EXPOSURE_VERSION && !only?.length && !child && age >= 18
+    ? recentAlcoholExposure(actualSeed, cases[0], admission) : null;
   // 交接记录和实际带入的留置针共用同一来源，既有会诊码仍按原版本生成。
   const transport = genVersion >= 7 && primary.find(m =>
     postpartumAdmission || varicealAdmission || (child && ['hypogly', 'seizure'].includes(m.id)) ||
@@ -2149,6 +2176,7 @@ function generateCase(difficulty, seed, only, genVersion) {
     chief: primary[0].chief,
     chiefMinutesBefore: primary[0].chiefMinutesBefore,
     admission, traits, ...(prehospitalAccess ? { prehospitalAccess } : {}),
+    ...(alcoholExposure ? { alcoholExposure } : {}),
     comorbidities,
     init,
     goals: Array.from(new Set(primary.flatMap(m => m.goal))),
