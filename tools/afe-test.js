@@ -73,7 +73,8 @@ function assertDischarged(result) {
 for (const spec of [moderate, severe]) {
   const S = admit(spec);
   assert.deepEqual(spec.cases, [afe]);
-  assert.equal(spec.genVersion, 14);
+  assert.equal(spec.genVersion, G.VERSION);
+  assert.deepEqual(G.generateVersion(7, spec.seed, 14).init, { ...spec.init, genVersion: 14 });
   assert.equal(S.patient.sex, '女');
   assert.ok(S.patient.age >= 20 && S.patient.age <= 42);
   assert.ok(S.delivered && S.deliveryAt < 0);

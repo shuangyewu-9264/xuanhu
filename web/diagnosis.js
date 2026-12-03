@@ -226,6 +226,17 @@ const RULES = [
       return { score:0.68, evidence:['已取得坠落伤病史', '呼吸或循环存在创伤性异常'] };
     },
   },
+  {
+    id: 'varicealBleed', name: '肝硬化门静脉高压性曲张静脉出血', priority: 98,
+    tags: ['varicealBleed', 'bleed', 'hemorrhage'], diff: ['消化性溃疡出血', '门静脉高压性胃病'],
+    test(c) {
+      const report = root.LIFE?.upperEndoscopyReport(c.S);
+      const source = report?.values?.varicealSubtype;
+      if (source !== 'esophageal' && source !== 'gastricFundal') return null;
+      const site = source === 'esophageal' ? '食管' : '胃底';
+      return { score: 0.99, evidence: [`上消化道内镜定位${site}曲张静脉出血源`] };
+    },
+  },
   ...[
     ['warfarinBleed', '华法林相关大出血', c => c.flag('warfarinLoad') > 0.35, '华法林抗凝负荷持续'],
     ['dabigatranBleed', '达比加群相关大出血', c => c.flag('dabigatranLoad') > 0.35, '直接凝血酶抑制作用持续'],

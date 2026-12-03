@@ -17,6 +17,7 @@ const TEST_GROUPS = [
   { id: 'blood', name: '常规化验' },
   { id: 'targeted', name: '定向化验' },
   { id: 'imaging', name: '影像与超声' },
+  { id: 'endoscopy', name: '内镜检查' },
 ];
 
 const EXAMS = {
@@ -103,6 +104,10 @@ const TESTS = {
     unavailable: '病情暂不适合转运做创伤 CT，请先处理呼吸和循环问题。' },
   pelvicus: { group: 'imaging', name: '妇产科盆腔超声', min: 15, cost: 130, fields: [], desc: '观察妊娠位置及盆腔游离液体。' },
   bladderus: { group: 'imaging', name: '床旁膀胱扫描', min: 3, cost: 75, fields: [], desc: '检查膀胱是否明显充盈。' },
+  upper_endoscopy: { group: 'endoscopy', reportKind: 'endoscopy', reportType: 'endoscopy', name: '上消化道内镜',
+    min: 5, cost: 580, fields: ['upperGiBleeding', 'varicealRebleedAt'], aliases: ['胃镜', '呕血', '黑便'],
+    desc: '复苏后检查食管、胃和十二指肠，定位出血来源。',
+    canOrder: S => !upperEndoscopyBlocker(S), unavailable: upperEndoscopyBlocker },
 };
 
 const row = (label, value, flag) => flag ? { label, value, flag } : { label, value };
@@ -111,6 +116,42 @@ const withTag = (S, tag) => S.tags?.includes(tag);
 const pregnancyEvidence = S => withTag(S, 'ectopic') || withTag(S, 'preeclampsia');
 const retention = S => withTag(S, 'bph') && !S.urineDrained;
 const activeBleed = (S, site) => S.bleedingSites?.[site] > 0;
+
+function upperEndoscopyBlocker(S) {
+  if (!S.running || S.death || S.discharged || S.dischargeOutcome) return '当前病例已结束';
+  if (!root.LIFE.hasPulse(S) || S.map < 65) return '循环尚未稳定，请先复苏并复评灌注';
+  if (S.spo2 < 90) return '氧合不足，请先改善氧合';
+  if (!S.vent && S.gcs < 13) return '意识受损，请先保护气道';
+  return '';
+}
+
+function upperEndoscopy(S, sample) {
+  const lowerEsophagus = '食管下段';
+  const gastricFundus = '胃底';
+  const varices = S.varicealBleed;
+  const activeVaricealBleed = activeBleed(S, 'varicealBleed');
+  const activeNonvaricealBleed = activeBleed(S, 'bleed');
+  sample.upperGiBleeding = Number(activeVaricealBleed || activeNonvaricealBleed);
+  if (varices?.subtype === 'esophageal' || varices?.subtype === 'gastricFundal') {
+    sample.varicealSubtype = varices.subtype;
+    sample.varicealRebleedAt = varices.lastRebleedAt;
+    const esophageal = varices.subtype === 'esophageal';
+    const treated = root.VARICEAL_BLEEDING.hasCurrentHemostasis(varices);
+    const source = esophageal ? lowerEsophagus : gastricFundus;
+    const findings = [
+      row(lowerEsophagus, esophageal ? '见迂曲隆起的静脉曲张' : '未见明确食管静脉曲张', esophageal && '异常'),
+      row(gastricFundus, esophageal ? '未见明确胃底静脉曲张' : '见局限于胃底的团块状静脉曲张，符合孤立性胃底静脉曲张（IGV1）', !esophageal && '异常'),
+    ];
+    if (activeVaricealBleed) findings.push(abnormal('出血点', `${source}曲张静脉表面可见活动性出血`));
+    else if (treated) findings.push(row('止血后复查', `${source}可见止血治疗后的局部改变，未见继续出血`));
+    else findings.push(abnormal('近期出血征象', `${source}曲张静脉表面见附着血凝块，当前未见活动性出血`));
+    if (activeNonvaricealBleed) findings.push(abnormal('其他所见', '另见非曲张性活动性出血点'));
+    return findings;
+  }
+  if (activeNonvaricealBleed) return [abnormal('镜下所见', '上消化道见非曲张性活动性出血')];
+  return [row('镜下所见', '受检范围未见明确活动性出血或曲张静脉')];
+}
+
 const recentHemostasis = (S, site) => Object.hasOwn(S.bleedingSites || {}, site) &&
   Number.isFinite(S.surgicalHemostasisAt) && S.t - S.surgicalHemostasisAt < 900;
 const internalFluid = (S, site) => activeBleed(S, site) || recentHemostasis(S, site);
@@ -658,6 +699,7 @@ function ketoneGrade(burden) {
 }
 
 const API = { EXAM_GROUPS, TEST_GROUPS, EXAMS, TESTS, bedside, valueRow, labRows, ecgSample, ecgRows, targetedSample, imagingRows,
+  upperEndoscopy, upperEndoscopyBlocker,
   advanceTroponin, troponinReading, pupilFindings, airwayFindings, ketoneGrade, pulmonaryCongestionGrade };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.LIFE_EXAMS = API;

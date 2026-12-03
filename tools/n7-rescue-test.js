@@ -12,7 +12,7 @@ const minute = 60;
 const deadline = 360 * minute;
 const n7 = 7;
 const afeId = 'amnioticFluidEmbolism';
-const primaryIds = G.MODULES.filter(module => G.minimumDifficulty(module) === n7).map(module => module.id);
+const primaryIds = G.MODULES.filter(module => G.minimumDifficulty(module) === n7 || module.id === 'varicealBleed').map(module => module.id);
 
 const act = (S, id) => E.ACTIONS[id].apply(S);
 const lastOrder = (S, id) => S.given.findLast(order => order.id === id);
@@ -150,6 +150,29 @@ function dissection(S, pressure) {
   } else if (emergency.tevarStatus(S) === 'ready') act(S, 'tevar');
 }
 
+function varicealCare(S) {
+  ensureAccess(S);
+  if (!E.accessState(S).available) return;
+  const pressure = E.bp(S);
+  test(S, 'cbc');
+  once(S, 'octreotide', 50, '静推');
+  once(S, 'ceftriaxone', 1, '静滴');
+  if ((S.hb < 75 || (S.hb < 85 && pressure.map < 65)) && sinceOrder(S, 'prbc') >= 35 * minute) medicine(S, 'prbc');
+  if (pressure.map < 65 && S.vol < 4 && sinceOrder(S, 'nacl') >= 12 * minute) medicine(S, 'nacl', 250);
+  if (pressure.map < 65) return;
+  const result = E.upperEndoscopyReport(S);
+  const site = result?.values?.varicealSubtype;
+  const sinceRebleed = S.varicealBleed.lastRebleedAt;
+  if (!site || (sinceRebleed != null && result.sampledAt < sinceRebleed)) {
+    if (!S.tests.upper_endoscopy || S.tests.upper_endoscopy.done) E.orderTest(S, 'upper_endoscopy');
+    return;
+  }
+  const method = site === 'esophageal' ? 'variceal_banding' : 'variceal_glue';
+  if (S.varicealBleed.hemostasisAt == null || sinceRebleed > S.varicealBleed.hemostasisAt) {
+    if (E.varicealEndoscopyAssessment(S, method).ok) act(S, method);
+  }
+}
+
 function bleeding(S, pressure) {
   if (S.admissionMedicationHeldAt == null) act(S, 'pause_admission_medication');
   test(S, 'coag');
@@ -254,6 +277,7 @@ const paths = {
   atrialFibrillationRvr: arrhythmia, avnrt: arrhythmia, completeHeartBlock: arrhythmia, monomorphicVt: arrhythmia,
   nstemi: pci, inferiorRvMi: pci, aorticDissection: dissection, aorticDissectionB: dissection,
   warfarinBleed: bleeding, dabigatranBleed: bleeding, fibrinogenBleed: bleeding,
+  varicealBleed: varicealCare,
   digoxinTox: digoxin, mtxDelayed: methotrexate, thyroid: thyrotoxicosis, myxedema, tca: tricyclic,
   [afeId]: afeCare,
 };
@@ -294,7 +318,7 @@ function sampleNaturalCases(lastSeed, sweep = false) {
     if (!primaryIds.includes(primary)) continue;
     const { afTrigger, rhythm, vtFillingReserve, avnrtUnstable, standardRescueCare, afeSeverity } = spec.init;
     const key = sweep ? seed : JSON.stringify([
-      primary, companions.sort(), afTrigger, rhythm, vtFillingReserve, avnrtUnstable, standardRescueCare, afeSeverity,
+      primary, companions.sort(), afTrigger, rhythm, vtFillingReserve, avnrtUnstable, standardRescueCare, afeSeverity, spec.init.varicealBleed?.subtype,
     ]);
     if (!selected.has(key)) selected.set(key, spec);
   }
@@ -339,7 +363,7 @@ function main() {
     assert.ok([...coverage.values()].some(counts => counts[1] > 0), '缺少自然生成的双病病例');
     assert.ok([...coverage.values()].some(counts => counts[2] > 0), '缺少自然生成的三病病例');
     for (const id of primaryIds) {
-      if (id === afeId) assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的单病病例 ${id}`);
+      if (id === afeId || id === 'varicealBleed') assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的单病病例 ${id}`);
       else assert.ok(coverage.get(id)?.[1] > 0, `缺少自然生成的混合病例 ${id}`);
     }
   }
@@ -348,4 +372,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { rescue, sampleNaturalCases, afeCare };
+module.exports = { rescue, sampleNaturalCases, afeCare, varicealCare };

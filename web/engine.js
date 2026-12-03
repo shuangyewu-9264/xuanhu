@@ -23,6 +23,7 @@ const PE_INTERVENTION = root.PE_INTERVENTION || (typeof module !== 'undefined' &
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
+const VARICEAL_BLEEDING = root.VARICEAL_BLEEDING || (typeof module !== 'undefined' && module.exports ? require('./variceal-bleeding.js') : null);
 const isArrest = CARDIAC_EMERGENCIES?.isArrest ?? (S => S.rhythm !== 'sinus');
 const hasPulse = S => !isArrest(S);
 const VASCULAR = root.VascularAccess || (typeof module !== 'undefined' && module.exports ? require('./vascular-access.js') : null);
@@ -505,7 +506,7 @@ function deductActionScore(S, points, reason, severity = 'warn') {
   S.log.push(receipt);
 }
 
-function resolveProcedure(S, id, name, cost, baseRisk, { alreadyCharged = false, essential = false } = {}) {
+function resolveProcedure(S, id, name, cost, baseRisk, { alreadyCharged = false, essential = false, reportType = id } = {}) {
   if (!S.running || S.death || S.discharged || S.dischargeOutcome) {
     S.log.push(['操作', '当前病例已结束', 'warn']);
     return { ok: false, executed: false };
@@ -532,7 +533,7 @@ function resolveProcedure(S, id, name, cost, baseRisk, { alreadyCharged = false,
   if (!alreadyCharged) chargeProcedure(S, charge, essential);
   if (success) return { ok: true };
 
-  const report = appendReport(S, { type: id, kind: 'procedure', name,
+  const report = appendReport(S, { type: reportType, kind: 'procedure', name,
     sampledAt: S.t, reportedAt: S.t, rows: [
       { label: '术中结局', value: '本次操作失败，原治疗目标未达成', flag: '异常' },
       { label: '后续处置', value: '继续复苏并复评循环、氧合、酸碱和凝血状态' },
@@ -547,6 +548,12 @@ function setBleedingRate(S, site, rate) {
   S.bleedingSites[site] = rate;
   S.bleedRate = Object.values(S.bleedingSites).reduce((sum, value) => sum + value, 0);
   S.bleedStopped = S.bleedRate === 0;
+}
+
+function applyVaricealHemostasis(S, method) {
+  if (!VARICEAL_BLEEDING.applyVaricealHemostasis(S, method)) return false;
+  setBleedingRate(S, VARICEAL_BLEEDING.SITE, 0);
+  return true;
 }
 
 function restoreBleeding(S, saved) {
@@ -602,6 +609,71 @@ function ercpAssessment(S) {
   if (S.tests?.biliary_us && !S.tests.biliary_us.done) return { status: 'pending', reason: '肝胆超声待回报' };
   if (report?.values?.bileDuctStone === 0) return { status: 'contraindicated', reason: '本床肝胆超声未见胆总管结石' };
   return { status: 'requiresImaging', reason: '请先取得本床肝胆超声报告' };
+}
+
+const VARICEAL_ENDOSCOPY = {
+  variceal_banding: { subtype: 'esophageal', method: 'banding', risk: 0.05 },
+  variceal_glue: { subtype: 'gastricFundal', method: 'glue', risk: 0.07 },
+};
+const VARICEAL_REBLEEDING_EVENT = 'variceal-rebleeding';
+const VARICEAL_REBLEEDING_OBSERVATION = '患者在内镜止血后再次呕出鲜血';
+
+function upperEndoscopyReport(S) {
+  return S.diagnosticReports?.findLast(report => report.type === 'endoscopy' && report.kind === 'endoscopy') ?? null;
+}
+
+function varicealEndoscopyAssessment(S, id) {
+  const unavailable = (status, reason) => ({ ok: false, status, reason });
+  if (!S.running || S.death || S.discharged || S.dischargeOutcome) return unavailable('ended', '当前病例已结束');
+  const report = upperEndoscopyReport(S);
+  const pending = S.tests?.upper_endoscopy && !S.tests.upper_endoscopy.done;
+  const subtype = report?.values?.varicealSubtype;
+  if (!subtype) {
+    if (pending) return unavailable('pending', '本床上消化道内镜报告待回报');
+    if (report) return unavailable('contraindicated', '本床内镜未见曲张静脉出血依据');
+    return unavailable('requiresEndoscopy', '请先取得本床上消化道内镜报告以定位出血点');
+  }
+
+  const varices = S.varicealBleed;
+  if (subtype !== varices?.subtype) return unavailable('requiresEndoscopy', '请复查本床上消化道内镜以定位出血点');
+  const controlled = VARICEAL_BLEEDING.hasCurrentHemostasis(varices);
+  if (varices.hemostasisAt != null && (controlled || report.values.varicealRebleedAt !== varices.lastRebleedAt)) {
+    if (pending) return unavailable('pending', '本床复查内镜报告待回报');
+    if (!controlled && S.events.some(event => event.id === VARICEAL_REBLEEDING_EVENT && event.t === varices.lastRebleedAt)) {
+      return unavailable('requiresReview', '术后再次呕出鲜血，请复查上消化道内镜以确认出血点');
+    }
+    return unavailable('completed', '上次内镜已完成止血。疑有再出血时请复查。');
+  }
+  const procedure = VARICEAL_ENDOSCOPY[id];
+  if (id && procedure?.subtype !== subtype) return unavailable('wrongTechnique', '所选止血方式与本床内镜定位不符，请复阅内镜报告');
+  const blocker = DIAGNOSTICS.upperEndoscopyBlocker(S);
+  if (blocker) return unavailable('unstable', blocker);
+  const retry = procedure && procedureRetryBlock(S, id, procedure.risk);
+  if (retry) return { ...unavailable('retry', retry.reason), reportId: retry.reportId };
+  return { ok: true, status: 'indicated', reason: '已取得本床内镜定位，请按镜下所见选择止血方式' };
+}
+
+function treatVaricealBleed(S, id) {
+  const assessment = varicealEndoscopyAssessment(S, id);
+  const action = ACTIONS[id];
+  if (!assessment.ok) {
+    if (assessment.status === 'wrongTechnique') deductActionScore(S, 4, assessment.reason);
+    else S.log.push(['操作', assessment.reason, assessment.status === 'completed' ? 'info' : 'warn', S.t, assessment.reportId]);
+    return;
+  }
+  const { subtype, method, risk } = VARICEAL_ENDOSCOPY[id];
+  if (!resolveProcedure(S, id, action.name, action.cost, risk, { essential: true, reportType: 'endoscopy' }).ok) return;
+  if (!applyVaricealHemostasis(S, method)) return;
+  const source = subtype === 'esophageal' ? '食管下段静脉曲张' : '孤立性胃底静脉曲张（IGV1）';
+  const otherBleeding = S.bleedingSites.bleed > 0;
+  const report = appendReport(S, { type: 'endoscopy', kind: 'procedure', name: TESTS.upper_endoscopy.name,
+    sampledAt: S.t, reportedAt: S.t, values: { varicealSubtype: subtype, varicealHemostasis: method, upperGiBleeding: Number(otherBleeding) }, rows: [
+      { label: '出血来源', value: source },
+      { label: '本次处置', value: action.name },
+      { label: '止血后复查', value: '治疗部位未见继续出血' },
+      ...(otherBleeding ? [{ label: '其他所见', value: '仍见非曲张性活动性出血点', flag: '异常' }] : []),
+    ] });
+  S.log.push(['操作', `${action.name}成功，治疗部位未见继续出血`, 'good', S.t, report.id]);
 }
 
 const ACTIONS = {
@@ -1001,7 +1073,12 @@ const ACTIONS = {
     name: '急诊内镜止血', cost: 2600,
     desc: '明确出血点并止血。需血流动力学相对稳定。',
     apply: (S) => {
-      if (!(S.bleedingSites.bleed > 0)) { S.log.push(['操作', '内镜暂缓：无活动性消化道出血', 'warn']); return; }
+      if (!(S.bleedingSites.bleed > 0)) {
+        const assessment = varicealEndoscopyAssessment(S);
+        const reason = assessment.status === 'contraindicated' ? '未见适合常规内镜止血的活动性出血' : assessment.reason;
+        S.log.push(['操作', `内镜暂缓：${reason}`, 'warn', S.t]);
+        return;
+      }
       if (!allowsRiskyActions(S) && S.map < 65) {
         deductActionScore(S, 4, '内镜 → 血压过低，风险过高，暂缓', 'bad');
         return;
@@ -1009,12 +1086,20 @@ const ACTIONS = {
       if (!resolveProcedure(S, 'endoscopy', ACTIONS.endoscopy.name, ACTIONS.endoscopy.cost, 0.05).ok) return;
       setBleedingRate(S, 'bleed', 0);
       const report = appendReport(S, { type: 'endoscopy', kind: 'procedure', name: '上消化道内镜',
-        sampledAt: S.t, reportedAt: S.t, rows: [
+        sampledAt: S.t, reportedAt: S.t, values: { upperGiBleeding: Number(S.bleedingSites.varicealBleed > 0) }, rows: [
           { label: '镜下所见', value: '上消化道内可见活动性出血', flag: '异常' },
           { label: '止血后复查', value: '本次内镜检查结束时未见继续出血' },
         ] });
       S.log.push(['操作', '内镜下止血成功', 'good', S.t, report.id]);
     },
+  },
+  variceal_banding: {
+    name: '食管静脉曲张套扎', cost: 2150, desc: '依据本床上消化道内镜定位控制食管静脉曲张出血。',
+    apply: S => treatVaricealBleed(S, 'variceal_banding'),
+  },
+  variceal_glue: {
+    name: '胃底静脉曲张组织胶注射', cost: 2450, desc: '依据本床上消化道内镜定位控制孤立性胃底静脉曲张出血。',
+    apply: S => treatVaricealBleed(S, 'variceal_glue'),
   },
 };
 
@@ -1042,6 +1127,8 @@ function syncPatientFields(S) {
 
 function restorePatient(S, saved = S) {
   syncPatientFields(S);
+  const varicealAdmission = S.cas?.init?.varicealBleed;
+  if (varicealAdmission) S.varicealBleed = { ...varicealAdmission, ...saved.varicealBleed, subtype: varicealAdmission.subtype };
   S.defibEnergy = DEFIB_ENERGIES.includes(saved.defibEnergy) ? saved.defibEnergy : DEFAULT_DEFIB_ENERGY;
   S.defibChargeStartedAt = Number.isFinite(saved.defibChargeStartedAt) ? Math.min(S.t, saved.defibChargeStartedAt) : null;
   // 旧版的 score 未参与结算。已生效的带教扣分及骤停计数仍由各自字段保存。
@@ -1160,6 +1247,7 @@ function create(caseId, identity = IDENTITY) {
   restoreVentilator(S, C.init ?? {});
   restoreOxygenFlow(S, C.init ?? {});
   S.bleedingSites = { ...(C.init?.bleedingSites || (C.id === 'bleed' ? { bleed: S.bleedRate } : {})) };
+  if (C.init?.varicealBleed) S.varicealBleed = { ...C.init.varicealBleed };
   if (Object.keys(S.bleedingSites).length) {
     S.bleedRate = Object.values(S.bleedingSites).reduce((sum, rate) => sum + rate, 0);
   }
@@ -1975,6 +2063,9 @@ function applyInfusedDose(S, order, fraction) {
   if (order.id === 'nacetylcysteine') S.tox.apap = Math.max(0, S.tox.apap - (order.apapReduction || 0) * fraction);
   if (order.id === 'pralidoxime') S.tox.op = Math.max(0, S.tox.op - dose * 2);
   if (order.id === 'bicarb' && S.tca > 0) applyDelta(S, 'tca', -0.12 * order.scale * fraction);
+  if (S.varicealBleed && order.id === 'ceftriaxone' && order.route === '静滴') {
+    VARICEAL_BLEEDING.recordAntibioticDelivery(S, dose);
+  }
 }
 
 function pumpRate(S, drugId) {
@@ -3782,11 +3873,21 @@ function advancePhysiology(S, dtSec) {
 
   /* ---------- 11. 出血 / 红细胞质量 ---------- */
   advanceDic(S, dtMin);
-  const focalBleed = S.bleedStopped ? 0 : (S.bleedRate || 0);
+  let varicealBleedRate = 0;
+  if (S.varicealBleed) {
+    const lastRebleedAt = S.varicealBleed.lastRebleedAt;
+    const activity = concOf['奥曲肽'] || 0;
+    varicealBleedRate = VARICEAL_BLEEDING.advance(S, dtMin, activity);
+    setBleedingRate(S, VARICEAL_BLEEDING.SITE, varicealBleedRate);
+    if (S.varicealBleed.lastRebleedAt !== lastRebleedAt) {
+      note(S, VARICEAL_REBLEEDING_EVENT, VARICEAL_REBLEEDING_OBSERVATION, 'crit');
+    }
+  }
+  const focalBleed = S.bleedStopped ? 0 : Math.max(0, (S.bleedRate || 0) - varicealBleedRate);
   const diffuseBleed = S.visibleDIC ? 0.007 * S.dicBurden : 0;
   const clotting = focalBleed || diffuseBleed || afe ? coagulation(S) * (1 - 0.045 * coolingDepth) : 1;
   const obstetricLoss = afe ? advanceAfeBleeding(S, dtMin, clotting) : 0;
-  if (focalBleed || diffuseBleed || obstetricLoss) {
+  if (focalBleed || diffuseBleed || obstetricLoss || varicealBleedRate) {
     /* 失血丢的是"全血"：红细胞质量与容量同比例下降 → Hb 不立刻掉，补液后才稀释
        （替代原来 S.hb -= bleedRate*22*dtMin 的即时贫血） */
     /* 出血受血压调制：MAP 越高出得越快 */
@@ -3794,7 +3895,8 @@ function advancePhysiology(S, dtSec) {
     const acidSuppression = clamp((concOf['泮托拉唑'] || 0) + (concOf['奥美拉唑'] || 0) + (S.eff.ppi || 0), 0, 1);
     const upperGiRate = Math.min(S.bleedingSites?.bleed || 0, S.bleedRate);
     const effectiveRate = focalBleed + diffuseBleed - 0.2 * Math.min(focalBleed, upperGiRate || 0) * acidSuppression;
-    const lost = obstetricLoss + effectiveRate * pressF * dtMin / clamp(clotting, 0.15, 2.5);  // L
+    // 曲张静脉的流量已按门静脉压力计算，单独并入全血损失。
+    const lost = obstetricLoss + effectiveRate * pressF * dtMin / clamp(clotting, 0.15, 2.5) + varicealBleedRate * dtMin;  // L
     const conc = S.rbcMass / Math.max(0.5, S.vol);        // g/L
     S.rbcMass = Math.max(20, S.rbcMass - lost * conc);
     S.vol = clamp(S.vol - lost, 1.5, 7.8);
@@ -4743,7 +4845,7 @@ function triggerVf(S, message = '室颤！立即除颤') {
 
 function note(S, id, msg, lvl, newOccurrence = false) {
   const monitorEvent = id === 'vf' || id === 'pea' || id === 'asystole' || id === 'rosc' || id === 'pulseless_vt' ||
-    id === 'arrest-perfusion-relapsed' || id === 'eclamptic-seizure';
+    id === 'arrest-perfusion-relapsed' || id === 'eclamptic-seizure' || id === VARICEAL_REBLEEDING_EVENT;
   if (!newOccurrence && !monitorEvent && S.events.some(e => e.id === id && S.t - e.t < 600)) return;
   S.events.push({ id, t: S.t, msg, lvl: lvl || 'info' });
   S.log.push([fmt(S.t), msg, lvl === 'crit' || lvl === 'bad' ? 'bad' : 'warn', S.t, null, monitorEvent]);
@@ -4883,6 +4985,9 @@ function dischargeCheck(S) {
   if (PE_INTERVENTION.active(S)) add('肺动脉导管取栓进行中', true);
   if (S.rhythm !== 'sinus' && !CARDIAC_EMERGENCIES?.hasControlledRhythm(S)) add('心律异常', true);
   if (b.sys < CIRCULATION_MIN_SYSTOLIC) add(`收缩压 ${b.sys}`, b.sys < 80 || b.map < CIRCULATION_MIN_MAP);
+  if (S.varicealBleed && b.sys >= CIRCULATION_MIN_SYSTOLIC && b.map < CIRCULATION_MIN_MAP) {
+    add(`平均动脉压 ${b.map} mmHg，目标 ≥${CIRCULATION_MIN_MAP} mmHg`, true);
+  }
   const minHr = S.cas?.minDischargeHR ?? 50;
   const heartRateTarget = `${minHr}–119 次/分`;
   const hr = Math.round(S.hr);
@@ -5241,7 +5346,8 @@ function testSample(S, id) {
     sample.plt = Number.isFinite(S.plt) ? Math.round(S.plt) : null;
   }
   const test = TESTS[id];
-  const rows = test.reportKind === 'ecg' ? DIAGNOSTICS.ecgSample(S, id, sample) : test.group === 'imaging'
+  const rows = test.reportKind === 'endoscopy' ? DIAGNOSTICS.upperEndoscopy(S, sample)
+    : test.reportKind === 'ecg' ? DIAGNOSTICS.ecgSample(S, id, sample) : test.group === 'imaging'
     ? DIAGNOSTICS.imagingRows(S, id, sample) : DIAGNOSTICS.targetedSample(S, id, sample, { acetaminophenExposure, heparinActivity, coagulation, dicFactorDeficit });
   return { t: S.t, s: sample, name: test.name, fields: test.fields, rows };
 }
@@ -5282,6 +5388,7 @@ function archiveTest(S, type, sample) {
   for (const field of fields) {
     if (Number.isFinite(sample.s[field])) values[field] = sample.s[field];
   }
+  if (kind === 'endoscopy' && sample.s.varicealSubtype) values.varicealSubtype = sample.s.varicealSubtype;
   if (type === 'hcg' || type === 'pelvicus') {
     for (const field of ['pregnant', 'gestationalWeeks']) {
       if (Number.isFinite(sample.s[field])) values[field] = sample.s[field];
@@ -5289,7 +5396,7 @@ function archiveTest(S, type, sample) {
   }
   const sampledAt = sample.sampledAtKnown !== false && Number.isFinite(sample.reportedAt) && Number.isFinite(sample.t) ? sample.t : null;
   const reportedAt = sample.reportedAt ?? sample.t ?? null;
-  return appendReport(S, { type, kind, name: test.name, sampledAt, reportedAt, rows, values });
+  return appendReport(S, { type: test.reportType ?? type, kind, name: test.name, sampledAt, reportedAt, rows, values });
 }
 
 function restoreDiagnosticReports(S) {
@@ -5309,7 +5416,9 @@ function restoreDiagnosticReports(S) {
     }
   }
   for (const type of Object.keys(S.labSnap || {})) {
-    if (!Object.hasOwn(TESTS, type) || archivedTypes.has(type)) continue;
+    if (!Object.hasOwn(TESTS, type)) continue;
+    const { reportType, reportKind } = TESTS[type];
+    if (reportType ? reports.some(report => report.type === reportType && report.kind === reportKind) : archivedTypes.has(type)) continue;
     for (const sample of [S.labPrevious?.[type], S.labSnap[type]]) {
       if (sample?.s) archiveTest(S, type, sample);
     }
@@ -5515,8 +5624,9 @@ const API = {
               dischargeCheck, signDischarge, glucoseDischargeTarget, glucoseReviewStatus, potassiumTarget, renalDischargeLimits,
               convulsionSigns, bedsideMentalSigns, conditionReviewBaseline, conditionReviewChange,
               EXAMS, EXAM_GROUPS, TEST_GROUPS, examine, reports, getReport, knownResults, craniotomyAssessment, ercpAssessment,
+              upperEndoscopyReport, varicealEndoscopyAssessment,
               auscultate, orderTest, pollTests, testValue, chestXrayReports, restoreChestXrayReports,
-              computeMap, fmt, endCase, deathAttribution, setBleedingRate, restoreBleeding, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
+              computeMap, fmt, endCase, deathAttribution, setBleedingRate, restoreBleeding, applyVaricealHemostasis, caseDifficulty, allowsRiskyActions, procedureRisk, procedureRetryBlock, resolveProcedure,
               benzodiazepineExposure, restoreBenzodiazepines, lavageAssessment, stopLavage, temperatureStatus, surfaceTemperatureBlocker, restoreTemperature, infusionDetails, infusionProgress, formattedBloodOrVolume, drugOrderActivity, drugActivity, infusedDrugActivity: drugActivity,
               stopInfusion, insulinActivity, triggerVf,
                pumpRate, pumpOrder, pumpEffect, pumpDelivery, pausePump, stopPump, finishPumps, finishCaseCare, drugPrice, restoreDrugCost,

@@ -13,7 +13,7 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 14;
+const VERSION = 15;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const SPECIALIST_CASES_VERSION = 9;
@@ -21,9 +21,11 @@ const SPECIALIST_DIFFICULTY_VERSION = 10;
 const BILIARY_PANCREATITIS_VERSION = 12;
 const GASTRIC_INGESTION_VERSION = 13;
 const AMNIOTIC_FLUID_EMBOLISM_VERSION = 14;
+const VARICEAL_BLEEDING_VERSION = 15;
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
+const VARICEAL_BLEEDING = root.VARICEAL_BLEEDING || (typeof module !== 'undefined' && module.exports ? require('./variceal-bleeding.js') : null);
 const specialistCases = [...CARDIAC_EMERGENCIES.modules, ...CORONARY_EMERGENCIES.modules];
 const advancedCaseIds = new Set([
   ...specialistCases.map(module => module.id),
@@ -257,6 +259,29 @@ const amnioticFluidEmbolism = {
   personalize(init, rnd) {
     init.afeSeverity = rnd() < 0.25 ? 1.35 : 1;
   },
+};
+
+const varicealBleeding = {
+  id: VARICEAL_BLEEDING.SITE, tag: VARICEAL_BLEEDING.SITE, name: '肝硬化门静脉高压相关曲张静脉出血',
+  since: VARICEAL_BLEEDING_VERSION, minDifficulty: 6, standalone: true, weight: 1,
+  ageRange: [42, 72],
+  comorbidities: ['肝硬化'],
+  medicalHistory: ['慢性乙型病毒性肝炎'],
+  init: {
+    vol: 4.05, hb: 76, plt: 105, fibrinogen: 2.2, bun: 16, hr: 111, svr: 14.5,
+    sv: 48, lac: 2.65, hco3: 21.5, rr: 22, paco2: 36, uo: 0.65, coag: 0.73,
+  },
+  chief: '呕血约 45 分钟',
+  chiefMinutesBefore: 45,
+  history: [
+    [600, '患者自述', '今天早些时候排过一次黑色柏油样便。'],
+    [45, '家属转述', '突然吐出暗红色血液和血块，随后头晕、乏力。'],
+    [0, '院前交接', '转运中再次有少量呕血，手足偏凉。'],
+  ],
+  goal: ['控制上消化道出血，恢复组织灌注', '降低门静脉压力并完成感染预防，止血后留观有无再出血'],
+  hint: '问清既往肝病和黑便经过，复查血红蛋白、乳酸和灌注。考虑降低门静脉压力并给予抗菌预防，复苏后用内镜定位出血。',
+  observation: VARICEAL_BLEEDING.observation,
+  check: VARICEAL_BLEEDING.dischargeReasons,
 };
 
 const MODULES = [
@@ -1226,6 +1251,7 @@ const MODULES = [
   ...EMERGENCY_CASES.modules,
   ...specialistCases,
   amnioticFluidEmbolism,
+  varicealBleeding,
 ];
 
 /* 主诉只记录促使患者来诊的症状。补充症状、暴露及诱因留给问诊。 */
@@ -1665,13 +1691,20 @@ function generateCase(difficulty, seed, only, genVersion) {
     if (afeEligible && only.includes(amnioticFluidEmbolism.id) && only.length !== 1) {
       throw new RangeError('该专科病例仅支持单病种接诊');
     }
+    if (genVersion >= VARICEAL_BLEEDING_VERSION && only.includes(varicealBleeding.id)) {
+      if (intakeDifficulty < varicealBleeding.minDifficulty) throw new RangeError('该病例限难度 6 及以上');
+      if (only.length !== 1) throw new RangeError('该病例仅支持单病种接诊');
+    }
     primary = only.map(id => eligible.find(m => m.id === id)).filter(Boolean).slice(0, nMods);
   } else if (specialistRoll < 0.10) {
     primary = pickWeighted(specialistDraw, specialistCases, 1, genVersion);
   } else if (afeEligible && specialistRoll < 0.115) {
     primary = [amnioticFluidEmbolism];
+  } else if (genVersion >= VARICEAL_BLEEDING_VERSION && intakeDifficulty >= varicealBleeding.minDifficulty &&
+      mulberry32(actualSeed ^ 0xe3a3546b)() < 0.03) {
+    primary = [varicealBleeding];
   } else {
-    const pool = eligible.filter(m => m !== amnioticFluidEmbolism && !specialistCases.includes(m)
+    const pool = eligible.filter(m => m !== amnioticFluidEmbolism && m !== varicealBleeding && !specialistCases.includes(m)
       && intakeDifficulty >= (m.minDifficulty ?? 1));
     primary = pickWeighted(rnd, pool, nMods, genVersion, redraw);
     // 仅替换新规禁止的组合，同种子下原本已符合难度的病例保持原样。
@@ -1699,6 +1732,11 @@ function generateCase(difficulty, seed, only, genVersion) {
 
   if (!primary.length) throw new RangeError('缺少有效的病理模块');
   const postpartumAdmission = primary[0] === amnioticFluidEmbolism;
+  const varicealAdmission = primary[0] === varicealBleeding;
+  if (varicealAdmission) {
+    const gastricFundal = mulberry32(actualSeed ^ 0x2be7f8a3)() < 0.5;
+    primary[0] = VARICEAL_BLEEDING.presentation(varicealBleeding, gastricFundal);
+  }
   const demographics = demographicsFor(primary);
   if (!legacy && !primary.every(m => fitsDemographics(m, demographics))) {
     throw new RangeError('指定病理模块的性别或年龄要求冲突');
@@ -1778,7 +1816,7 @@ function generateCase(difficulty, seed, only, genVersion) {
 
   /* 难度=5 时加基础病 */
   const additionalHistory = [];
-  if (!only && !postpartumAdmission && diff >= 2 && (diff >= 3 || rnd() < 0.5)) {
+  if (!only && !postpartumAdmission && !varicealAdmission && diff >= 2 && (diff >= 3 || rnd() < 0.5)) {
     const comorb = pick(rnd, ['ckd','copd','anemia'], 1)[0];
     if (comorb === 'ckd') {
       init.cr = clamp(init.cr * 1.5, 120, 700);
@@ -1805,7 +1843,8 @@ function generateCase(difficulty, seed, only, genVersion) {
   if (traitsApi) {
     const pool = genVersion < 4 ? traitsApi.TRAITS.slice()
       : traitsApi.forPatient(traitsApi.TRAITS, patient, comorbidities);
-    const nT = only || postpartumAdmission ? 0 : diff <= 1 ? 0 : (diff === 2 ? (rnd() < 0.7 ? 1 : 0) : (diff === 3 ? (rnd() < 0.5 ? 1 : 2) : 2));
+    const nT = only || postpartumAdmission || varicealAdmission ? 0
+      : diff <= 1 ? 0 : (diff === 2 ? (rnd() < 0.7 ? 1 : 0) : (diff === 3 ? (rnd() < 0.5 ? 1 : 2) : 2));
     for (let i = 0; i < nT && pool.length; i++) {
       traits.push(pool.splice(Math.floor(rnd() * pool.length), 1)[0]);
     }
@@ -1840,7 +1879,7 @@ function generateCase(difficulty, seed, only, genVersion) {
   const admission = makeAdmission(primary, patient, additionalHistory, diabetesType, gastricIngestions);
   // 交接记录和实际带入的留置针共用同一来源，既有会诊码仍按原版本生成。
   const transport = genVersion >= 7 && primary.find(m =>
-    postpartumAdmission || ['fibrinogenBleed', 'fallTrauma', 'aorticDissection'].includes(m.id));
+    postpartumAdmission || varicealAdmission || ['fibrinogenBleed', 'fallTrauma', 'aorticDissection'].includes(m.id));
   const difficultForearm = genVersion >= 7 && cases.includes('burn');
   const prehospitalAccess = transport ? { type: 'piv', side: difficultForearm || (actualSeed & 1) ? 'left' : 'right' } : null;
   if (difficultForearm) {

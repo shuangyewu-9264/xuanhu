@@ -37,6 +37,9 @@ async function main() {
     await atropine.click();
     await page.getByRole('button', { name: '返回药物列表' }).click();
     assert.ok(await atropine.isVisible());
+    const digestive = catalog.locator('details[data-section="消化系统"]');
+    await digestive.locator('summary').click();
+    assert.ok(await digestive.locator('[data-id="octreotide"]').isVisible());
 
     await search.fill('泮托拉唑');
     await catalog.locator('[data-id="pantoprazole"]').click();

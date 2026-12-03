@@ -459,6 +459,15 @@ const RULES = {
     { id:'fallImaging', when: S => S.chestTubePlaced && !S.tests.trauma_ct,
       c:'复苏后评估其余损伤', d:'确认转运安全再完成多部位影像', s:'评估当前灌注与血氧，检查创伤评估 CT（多部位）' },
   ],
+  varicealBleed: [
+    { id:'upperGiPerfusion', when: S => !S.tests.cbc || S.map < 65 || S.hb < 75,
+      c:'呕血后需要评估失血程度', d:'建立通路，检查循环与血常规', s:'结合持续失血和床旁灌注决定补液与输血，并尽早安排上消化道内镜' },
+    { id:'upperGiHistory', when: S => !root.LIFE.upperEndoscopyReport(S),
+      c:'呕血或黑便需要定位出血来源', d:'询问既往肝病和用药史', s:'复苏后安排上消化道内镜。若病史支持肝硬化伴上消化道出血，评估奥曲肽和抗菌药预防' },
+    { id:'varicealFollowup', when: S => !!root.LIFE.upperEndoscopyReport(S),
+      c:'本床已有内镜定位报告', d:'按出血部位选择内镜止血，随后复查',
+      s:'食管曲张可行套扎，孤立胃底曲张可用组织胶。术后结合新鲜呕血、循环和连续血红蛋白复评' },
+  ],
   warfarinBleed: [
     { id:'history', when: S => !S.tests.coag?.done, c:'出血伴抗凝用药史', d:'核实抗凝药种类，查凝血功能', s:'查用药记录和凝血报告，复评血压与血红蛋白' },
     { id:'support', when: S => S.standardRescueCare && S.admissionMedicationHeldAt == null, c:'抗凝用药期间出现少量消化道出血', d:'暂停院前用药，评估 INR 并处理出血源', s:'复查 INR、评估维生素 K₁，时机合适时内镜止血' },

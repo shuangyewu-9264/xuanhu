@@ -88,6 +88,7 @@ const TREAT = {
   monomorphicVt: manageArrhythmia,
   nstemi: coronaryCare,
   inferiorRvMi: coronaryCare,
+  varicealBleed: require('./n7-rescue-test.js').varicealCare,
   warfarinBleed(S) {
     if (S.standardRescueCare) {
       if (!S.given?.some(o => o.id === 'vitamin_k')) E.give(S, 'vitamin_k');

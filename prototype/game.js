@@ -674,7 +674,7 @@ const DRUG_SECTIONS = {
   '解毒与拮抗': ['阿片拮抗', '解毒', '解毒与拮抗'],
   '抗感染': ['抗生素', '抗菌药', '抗病毒', '抗真菌'],
   '利尿与脱水': ['袢利尿', '保钾利尿', '利尿', '利尿脱水'],
-  '消化系统': ['止吐', '止泻', '抑酸'],
+  '消化系统': ['止吐', '止泻', '抑酸', '生长抑素类似物'],
   '内分泌与激素': ['糖皮质激素', '甲状腺素', '抗甲状腺', '性激素', '激素拮抗'],
   '神经与精神': ['抗癫痫', '抗精神病', '抗精神病2', '心境稳定剂', '抗抑郁药', '抗帕金森', '抗胆碱能', '胆碱酯酶抑制剂'],
   '其他精神活性物质': ['兴奋剂', '致幻剂', '大麻类'],
@@ -1909,6 +1909,44 @@ function refreshLavage(patient, assessment = lavageOrderAssessment(patient)) {
   if (timer.textContent !== text) timer.textContent = text;
 }
 
+const VARICEAL_ENDOSCOPY_ACTIONS = ['variceal_banding', 'variceal_glue'];
+
+function upperEndoscopyPanelState(patient, assessment = E.varicealEndoscopyAssessment(patient)) {
+  const latest = E.reports(patient, 'endoscopy').at(-1);
+  const order = patient.tests.upper_endoscopy;
+  return JSON.stringify([latest?.id, order?.done, assessment.status, assessment.reason]);
+}
+
+function openUpperEndoscopy(patient) {
+  if (!isCurrentPatient(patient)) return;
+  const test = E.TESTS.upper_endoscopy;
+  const assessment = E.varicealEndoscopyAssessment(patient);
+  const report = E.upperEndoscopyReport(patient);
+  const [testRow] = testRows(patient, [['upper_endoscopy', test]], () => openUpperEndoscopy(patient));
+  if (report) testRow.n = '复查上消化道内镜';
+  const rows = [testRow];
+
+  if (report?.values?.varicealSubtype) {
+    rows.push({ sec: escapeHtml(assessment.reason) });
+    if (assessment.ok) {
+      for (const id of VARICEAL_ENDOSCOPY_ACTIONS) {
+        const action = E.ACTIONS[id];
+        rows.push({ n: action.name, tag: '', amt: money(action.cost), run: () => performAction(id, action) });
+      }
+    }
+  } else {
+    const latest = E.reports(patient, 'endoscopy').at(-1);
+    const assessmentReport = latest?.values ? latest : report;
+    if (!assessmentReport || assessmentReport.values.upperGiBleeding === 1) {
+      const action = E.ACTIONS.endoscopy;
+      rows.push({ n: '常规内镜止血', tag: '', amt: money(action.cost), run: () => performAction('endoscopy', action) });
+    }
+  }
+  rows.push({ n: '返回创伤与止血', tag: '', amt: '返回', run: () => openActionSheet(patient, 'trauma') });
+  openSheet('急诊内镜止血', patient.patient.name, rows, patient);
+  Object.assign($('#sheetTitle').dataset, { view: 'upper-endoscopy', state: upperEndoscopyPanelState(patient, assessment) });
+}
+
 const ACTION_GROUPS = [
   ['resuscitation', '复苏与心律', ['cpr', 'defib', 'cardioversion', 'pace', 'valsalva', 'pericardio', 'pericardialDrain']],
   ['respiratory', '气道与呼吸', ['intubate', 'oxygen', 'oxygen_off', 'extubate', 'needle', 'chestTube']],
@@ -1945,6 +1983,7 @@ function actionRows(patient) {
   const canRequestObstetrics = ed ? patient.patient.sex === '女' : patient.delivered || patient.tags.includes('preeclampsia');
   const actions = new Map(Object.entries(E.ACTIONS)
     .filter(([id]) => id !== 'delivery' || canRequestObstetrics)
+    .filter(([id]) => !VARICEAL_ENDOSCOPY_ACTIONS.includes(id))
     .filter(([, action]) => !action.visible || action.visible(patient))
     .map(([id, action]) => [id, actionRow(patient, id, action)]));
   actions.set('vascular_access', { n: '血管通路', tag: accessSummaryTag(patient), amt: '查看', run: () => openRoutineAccess(patient) });
@@ -2047,6 +2086,7 @@ function actionRow(patient, id, a) {
     const { status, reason } = E.ercpAssessment(patient);
     return { n: a.name, tag: reason, amt: status === 'completed' ? '已完成' : money(a.cost), run: () => performAction(id, a) };
   }
+  if (id === 'endoscopy') return { n: a.name, tag: '检查与止血', amt: '查看', run: () => openUpperEndoscopy(patient) };
   if (id === 'lavage') {
     const { status, reason } = lavageOrderAssessment(patient);
     const label = status === 'running' ? '进行中' : status === 'completed' ? '已完成' : '查看';
@@ -2103,6 +2143,7 @@ function confirmStopDialysis(patient) {
 function performAction(id, a) {
   const patient = S;
   const ed = isEDIntake(patient);
+  const endoscopyOpen = $('#sheetTitle').dataset.view === 'upper-endoscopy';
   const assessment = assessTreatment(patient, 'action', id);
   const last = patient.log.length;
   const costBefore = patient.cost;
@@ -2116,12 +2157,14 @@ function performAction(id, a) {
     if (id === 'aortic_replacement' || id === 'tevar') openAorticOrder(patient, id);
     else if (id === 'defib' && result[2] === 'info') refreshDefibCharge(patient);
     else if (id === 'lavage') openLavage(patient);
+    else if (endoscopyOpen) openUpperEndoscopy(patient);
     else openActionSheet(patient);
   }
   const judged = judge(result[2] === 'good' && !result[6] ? assessment : null, result, patient);
   if (ed) {
     const visibleResult = ['defib', 'cpr', 'oxygen', 'oxygen_off', 'intubate', 'extubate', 'pace', 'catheter', 'craniotomy', 'dialysis', 'ercp',
-      'valsalva', 'cardioversion', 'lavage'].includes(id) || (id === 'pci' && hasCoronaryEcgEvidence(patient));
+      'valsalva', 'cardioversion', 'lavage', 'endoscopy', ...VARICEAL_ENDOSCOPY_ACTIONS].includes(id) ||
+      (id === 'pci' && hasCoronaryEcgEvidence(patient));
     const documented = result[4] && E.getReport(patient, result[4])?.kind === 'procedure';
     const message = visibleResult || documented || result[2] === 'good' ? result[1] : `${a.name} · 处置回执请结合床旁情况复评`;
     result[5] = message; // 保留首诊当时实际展示的处置回执。
@@ -2135,7 +2178,7 @@ function caseTime(time) {
 }
 
 function reportRows(report, previous) {
-  const label = { exam: '查体时间', procedure: '操作时间' }[report.kind] || '采集时间';
+  const label = { exam: '查体时间', procedure: '操作时间', endoscopy: '检查时间' }[report.kind] || '采集时间';
   const times = [[label, caseTime(report.sampledAt)]];
   if (report.kind !== 'exam' && report.kind !== 'procedure') times.push(['回报时间', caseTime(report.reportedAt)]);
   if (previous) times.push(['上次对照', caseTime(previous.sampledAt) + '（上次 → 本次）']);
@@ -2171,6 +2214,16 @@ function previousBloodGas(reports, report) {
   }, undefined);
 }
 
+const ENDOSCOPY_ORDER_LINK = '<button type="button" class="pill" id="reviewEndoscopyOrders">查看内镜处置</button>';
+
+function connectEndoscopyOrderLink(patient) {
+  $('#reviewEndoscopyOrders')?.addEventListener('click', () => {
+    if (!isCurrentPatient(patient)) return;
+    closeDetail();
+    openUpperEndoscopy(patient);
+  });
+}
+
 function openReportType(patient, type) {
   const reports = E.reports(patient, type);
   const latest = reports.at(-1);
@@ -2178,8 +2231,10 @@ function openReportType(patient, type) {
   const rows = reportRows(latest, isBloodGas(latest) ? previousBloodGas(E.reports(patient), latest) : reports.at(-2));
   if (reports.length > 1) rows.push(['此前记录', reports.slice(0, -1).reverse()
     .map(report => reportDetails(report, report.name + ' · ' + caseTime(report.sampledAt))).join('')]);
+  if (type === 'endoscopy') rows.push(['相关操作', ENDOSCOPY_ORDER_LINK]);
   openDetail(latest.name, patient.patient.name, rows, '');
   $('#detail').dataset.view = 'report-type';
+  if (type === 'endoscopy') connectEndoscopyOrderLink(patient);
 }
 
 function performExam(patient, id) {
@@ -2382,8 +2437,8 @@ function groupTests(patient, group) {
 function testRows(patient, tests, refresh) {
   return tests.map(([id, t]) => ({
     n: t.name, tag: patient.tests[id] && !patient.tests[id].done ? '待出报告' : t.min + ' min',
-    related: E.reports(patient, id).length
-      ? { label: '查看上次报告', run: () => openReportType(patient, id) } : null,
+    related: E.reports(patient, t.reportType ?? id).length
+      ? { label: '查看上次报告', run: () => openReportType(patient, t.reportType ?? id) } : null,
     amt: patient.tests[id] && !patient.tests[id].done ? '预计 ' + caseTime(patient.tests[id].readyAt) : '¥' + t.cost,
     run: () => {
       const order = patient.tests[id];
@@ -2836,7 +2891,8 @@ function openReports() {
     const latest = group[0];
     rows.push([escapeHtml(latest.name), group.map((report, i) => reportDetails(report,
       (i ? '此前 · ' : '查看本次 · ') + caseTime(report.reportedAt),
-      isBloodGas(report) ? previousBloodGas(reports, report) : group[i + 1])).join('')]);
+      isBloodGas(report) ? previousBloodGas(reports, report) : group[i + 1])).join('') +
+      (latest.type === 'endoscopy' ? ENDOSCOPY_ORDER_LINK : '')]);
   }
   const monitor = !isEDIntake(S) && isSevere(S) ? E.snapshot(S) : null;
   if (monitor) rows.push(...monitorReportRows(monitor));
@@ -2845,6 +2901,7 @@ function openReports() {
   openDetail('报告', S.patient.name + ' · ' + reports.length + ' 份已记录', rows,
     potassiumWarning ? '最近的血钾读数达到游戏危急值。' : '');
   $('#detail').dataset.view = 'reports';
+  connectEndoscopyOrderLink(S);
 }
 
 function refreshOpenReports() {
@@ -2915,6 +2972,12 @@ function emergencyReassessment(patient, id) {
   }
 }
 
+function outstandingHematemesis(patient) {
+  const bleed = patient.varicealBleed;
+  if (bleed?.lastRebleedAt == null || bleed.hemostasisAt >= bleed.lastRebleedAt) return null;
+  return patient.events.findLast(event => event.id === 'variceal-rebleeding' && event.t === bleed.lastRebleedAt);
+}
+
 function bedEmergencyLabel(patient) {
   if (!patient?.running) return '';
   if (E.isArrest(patient)) {
@@ -2924,7 +2987,7 @@ function bedEmergencyLabel(patient) {
     return '室速伴循环恶化';
   }
   const condition = patient.criticalCondition;
-  if (!condition) return '';
+  if (!condition) return outstandingHematemesis(patient) ? '止血后再次呕血' : '';
   if (!isEDIntake(patient) && condition.reason) return condition.reason.split('（')[0];
   const s = E.snapshot(patient);
   let finding = '';
@@ -2947,7 +3010,7 @@ function bedEmergencyMessage(patient) {
     return '室速伴循环恶化，请在「检查 → 床旁查体」立即检查中央脉搏';
   }
   const condition = patient.criticalCondition;
-  if (!condition) return '';
+  if (!condition) return outstandingHematemesis(patient)?.msg ?? '';
   if (!isEDIntake(patient)) return condition.message;
   return (condition.phase === 'critical' ? '危急，立即床旁评估：' : '请尽快床旁评估：') + emergencyReassessment(patient, condition.id);
 }
@@ -2956,6 +3019,11 @@ function collectEmergencyAlerts() {
   const alerts = [];
   for (const [index, { S: patient }] of beds.entries()) {
     if (!patient.running) continue;
+    const bleeding = outstandingHematemesis(patient);
+    if (bleeding && !E.isArrest(patient) && patient._hematemesisAlertedAt !== bleeding.t) {
+      patient._hematemesisAlertedAt = bleeding.t;
+      alerts.push({ patient, message: `床位 ${index + 1}：${bleeding.msg}`, urgent: true });
+    }
     let prefix = '';
     if (E.isArrest(patient)) {
       const relapse = patient.arrestPerfusionRelapsedAt;
@@ -3207,6 +3275,7 @@ function renderHUD() {
     if (panel.view === 'tpe') refreshTpeOrder(S);
     if (panel.view === 'defib') refreshDefibCharge(S);
     if (panel.view === 'lavage') refreshLavage(S);
+    if (panel.view === 'upper-endoscopy' && panel.state !== upperEndoscopyPanelState(S)) openUpperEndoscopy(S);
     if (panel.view === 'operations' && Object.entries(actionPanelState(S)).some(([key, value]) => panel[key] !== value)) {
       openActionSheet(S);
     }
@@ -3290,6 +3359,7 @@ function stopObservation() {
 }
 
 function edAttentionReason(st) {
+  if (!E.isArrest(st) && outstandingHematemesis(st)) return '止血后再次呕血';
   const s = E.snapshot(st);
   if (E.isArrest(st)) return LIFE_ECG.rhythmLabel(st);
   if (s.sys < 70 || s.map < 65) return '血压过低';
@@ -3855,6 +3925,12 @@ function caseSucceeded(record) {
   return ['出院', '转入心内科', '转入心脏监护'].includes(record.结局);
 }
 
+function dispositionNote(st) {
+  if (!st.discharged || st.cas.exploration || (st.dischargeOutcome && st.dischargeOutcome.status !== 'normal')) return;
+  if (Number.isFinite(st.roscAt)) return '复苏成功，转入监护';
+  if (st.varicealBleed) return '急诊止血后转入住院，继续治疗与再出血预防';
+}
+
 function isPracticeRecord(record) {
   return record.练习分 != null || record.设置?.usedGuidanceLevels?.includes('learning') ||
     record.设置?.admission?.level === 'learning' || record.设置?.level === 'learning';
@@ -3928,8 +4004,7 @@ function archiveCase(st, wardCount) {
     诊断: name,
     热射病入院阶段: { early: '早期高热期', postCooling: '院前已降温，器官损伤期' }[st.heatstrokePresentation],
     结局: caseOutcomeLabel(st),
-    结局说明: st.discharged && !st.cas.exploration && Number.isFinite(st.roscAt) &&
-      (!st.dischargeOutcome || st.dischargeOutcome.status === 'normal') ? '复苏成功，转入监护' : undefined,
+    结局说明: dispositionNote(st),
     签字评估: st.dischargeOutcome,
     耗时: min,
     费用: bill.total,
@@ -4364,7 +4439,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.0';
+const APP_VERSION = '1.62.1';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5503,6 +5578,10 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.1', notes: [
+    '六、七级急诊可接诊肝硬化伴呕血、黑便的患者。上消化道内镜可定位食管曲张静脉或孤立胃底曲张静脉出血。',
+    '根据镜下所见选择食管套扎或胃底组织胶止血。奥曲肽随实际给药暂时减少出血，止血后需复评灌注并观察再出血。',
+  ] },
   { v: '1.62.0', notes: [
     '氧疗按吸入氧浓度连续改变一氧化碳清除速度。重度低通气和慢阻肺急性气流阻塞时，复查血气可看到氧与二氧化碳的变化。',
     '血液共氧测定注明采样时的吸氧浓度和结果判读。快速床旁检查新增离子钙，可在输血或血浆置换后复查。',

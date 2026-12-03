@@ -112,14 +112,15 @@ async function checkSpecialtyIntake(page) {
   await enterWard(page, { admit: true });
   const seventh = await admissionKey(page);
   assert.deepEqual(seventh.cases, ['nstemi', 'bph', 'asthma']);
-  assert.deepEqual([seventh.seed, seventh.genVersion, seventh.diff, seventh.intakeDifficulty, seventh.known], [212, 14, 7, 7, 0]);
+  const currentVersion = await page.evaluate(() => window.CASEGEN.VERSION);
+  assert.deepEqual([seventh.seed, seventh.genVersion, seventh.diff, seventh.intakeDifficulty, seventh.known], [212, currentVersion, 7, 7, 0]);
 
   await openConsult(page);
   await page.locator('#cMake').click();
   const currentConsult = await page.locator('#cShareOut').inputValue();
   assert.match(currentConsult, /^HX2-/);
   const shared = await page.evaluate(code => window.SHARE.parse(code).data, currentConsult);
-  assert.deepEqual([shared.g, shared.d, shared.sc], [14, 7, undefined]);
+  assert.deepEqual([shared.g, shared.d, shared.sc], [seventh.genVersion, 7, undefined]);
   await takeConsult(page, currentConsult, /第 7 级 · 专科首诊/);
   assert.deepEqual(await admissionKey(page), seventh);
 
@@ -229,6 +230,64 @@ async function checkAuxiliarySearch(page) {
     await imaging.click();
     assert.equal(await ultrasound.count(), 0);
     await page.locator('#sheetClose').click();
+  }
+}
+
+async function checkVaricealEndoscopy(page) {
+  const rows = page.locator('#sheetList');
+  const openEndoscopy = async () => {
+    await openOperationGroup(page, 'trauma');
+    await rows.getByText('急诊内镜止血', { exact:true }).click();
+  };
+  for (const [seed, subtype, site, treatment] of [
+    [38, 'esophageal', '食管', '食管静脉曲张套扎'],
+    [22, 'gastricFundal', '胃底', '胃底静脉曲张组织胶注射'],
+  ]) {
+    await page.evaluate(seed => window.__LIFE_GAME.startCase(window.CASEGEN.generate(6, seed), true, 6), seed);
+    await page.locator('#admissionIntro').click();
+    assert.doesNotMatch(await page.locator('#states').innerText(), /套扎|组织胶|胃底静脉|食管静脉/);
+    await openEndoscopy();
+    assert.equal(await rows.getByText(treatment, { exact:true }).count(), 0);
+    await rows.getByText('上消化道内镜', { exact:true }).click();
+    assert.match(await rows.innerText(), /待出报告/);
+    if (seed === 38) {
+      await page.reload();
+      await enterWard(page);
+      await openEndoscopy();
+      assert.match(await rows.innerText(), /待出报告/);
+    }
+    await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      window.tickWard();
+      S.t = S.tests.upper_endoscopy.readyAt;
+      E.pollTests(S);
+      window.tickWard(300);
+    });
+    await rows.getByRole('button', { name:'查看上次报告' }).click();
+    assert.ok((await page.locator('#dKv').innerText()).includes(site));
+    await page.getByRole('button', { name:'查看内镜处置', exact:true }).click();
+    await rows.getByText(treatment, { exact:true }).click();
+    const outcome = await page.evaluate(() => {
+      const { S, E } = window.__LIFE_GAME;
+      return [E.reports(S, 'endoscopy').at(-1).values.varicealHemostasis,
+        E.upperEndoscopyReport(S).values.varicealSubtype, window.DIAGNOSIS.classify(S).primaryId];
+    });
+    assert.deepEqual(outcome, [subtype === 'esophageal' ? 'banding' : 'glue', subtype, 'varicealBleed']);
+    assert.equal(await rows.getByText(treatment, { exact:true }).count(), 0);
+    await page.locator('#sheetClose').click();
+    if (seed === 22) {
+      await page.locator('#speed [data-s="4"]').click();
+      await page.evaluate(() => {
+        const { S, E } = window.__LIFE_GAME;
+        for (let i = 0; i < 360 && S.varicealBleed.lastRebleedAt == null; i++) {
+          E.tick(S, 5);
+          window.CASEGEN.step(S, 5, E);
+        }
+        window.tickWard(300);
+      });
+      assert.match(await page.locator('#toast').innerText(), /床位.*再次呕出鲜血/);
+      assert.equal(await page.locator('#speed [data-s="1"]').getAttribute('aria-pressed'), 'true');
+    }
   }
 }
 
@@ -735,6 +794,7 @@ async function main() {
     await checkIonizedCalcium(page);
     await checkBedsideDiagnosticStates(page);
     await checkTroponinState(page);
+    await checkVaricealEndoscopy(page);
     assert.deepEqual(errors, []);
     console.log('Presentation warmup, emergency intake, report reload, action deductions, specialty handoff, expert guidance, gastric lavage, auxiliary test search and diagnostic findings passed.');
   } finally {

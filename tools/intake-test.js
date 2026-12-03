@@ -147,6 +147,13 @@ for (const seed of [...Array.from({ length: 64 }, (_, index) => index + 1), 915]
   const sixth = G.generate(6, seed);
   assert.equal(sixth.init.diff, 6);
   assert.equal(sixth.diff, 6);
+  if (sixth.cases.includes('varicealBleed')) {
+    assert.deepEqual(sixth.cases, ['varicealBleed']);
+    const previous = G.generateVersion(6, seed, 14);
+    assert.deepEqual(clinicalCase(previous), clinicalCase(fifth));
+    assert.ok(!I.view(E.create(sixth)).known.length);
+    continue;
+  }
   assert.deepEqual(sixth.init, { ...fifth.init, diff: 6 });
   assert.deepEqual(sixth.cases, fifth.cases);
   assert.deepEqual(sixth.patient, fifth.patient);
