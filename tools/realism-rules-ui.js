@@ -107,6 +107,10 @@ async function assertSignedOutcome(page, prompt, status) {
   assert.equal(shared.sc, undefined);
   assert.equal(shared.penalized, undefined);
   assert.equal(record.签字评估.status, status);
+  if (status !== 'normal') {
+    assert.equal(await page.locator('#detail.on .case-review-education').count(), 0);
+    assert.equal(record.结案科普, undefined);
+  }
 }
 
 async function startSodiumObservation(page) {

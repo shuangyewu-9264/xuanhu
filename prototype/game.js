@@ -3925,10 +3925,52 @@ function caseSucceeded(record) {
   return ['出院', '转入心内科', '转入心脏监护'].includes(record.结局);
 }
 
-function dispositionNote(st) {
-  if (!st.discharged || st.cas.exploration || (st.dischargeOutcome && st.dischargeOutcome.status !== 'normal')) return;
-  if (Number.isFinite(st.roscAt)) return '复苏成功，转入监护';
-  if (st.varicealBleed) return '急诊止血后转入住院，继续治疗与再出血预防';
+function dischargeDebrief(st) {
+  if (!st.discharged || st.cas.exploration || (st.dischargeOutcome && st.dischargeOutcome.status !== 'normal')) return {};
+  const tags = st.tags || [];
+  const notes = [];
+  let title;
+  if (Number.isFinite(st.roscAt)) {
+    title = '复苏成功，转入监护';
+    notes.push('恢复自主循环后，脑和心肌仍可能受到此前缺氧的影响。持续观察意识、呼吸和血压，有助于及早发现变化。');
+  }
+  if (st.varicealBleed) {
+    title ??= '急诊止血完成';
+    const method = { banding: '套扎封闭了食管的出血静脉', glue: '组织胶封堵了胃底的出血静脉' }[st.varicealBleed.hemostasis];
+    notes.push((method ? method + '。' : '') + '肝硬化造成的门静脉高压仍在，止血后还要住院观察，并安排预防再次出血的治疗。');
+  }
+  if (tags.includes('aorticDissection') && Number.isFinite(st.aorticSurgeryCompletedAt)) {
+    title ??= '升主动脉置换后病情稳定';
+    notes.push('手术替换了受损的升主动脉。其余主动脉仍需定期影像随访，长期控制血压有助于减轻血管壁承受的压力。');
+  }
+  if (tags.includes('aorticDissectionB') && Number.isFinite(st.tevarCompletedAt)) {
+    title ??= '胸主动脉腔内修复后病情稳定';
+    notes.push('覆膜支架封住了夹层的主要破口。术后影像随访会查看支架位置、主动脉直径，以及流向腹部器官和下肢的血流。');
+  }
+  if (tags.includes('completeHeartBlock') && st.rhythm === 'complete_block' && st.paced) {
+    title ??= '临时起搏下循环稳定';
+    notes.push('临时起搏维持了心室搏动，心房到心室的电信号仍有阻滞。后续会查找可逆原因，再判断是否需要永久起搏器。');
+  }
+  if (st.reperfused && tags.some(tag => ['stemi', 'nstemi', 'inferiorRvMi'].includes(tag))) {
+    title ??= '心肌梗死后冠脉已再通';
+    notes.push('冠脉再通让缺血心肌重新获得血流。此后仍要监测心律和心功能，并通过药物和心脏康复降低再次发作的风险。');
+  }
+  if (tags.includes('pe')) {
+    notes.push('肺栓塞患者呼吸和血压好转后，仍需预防再次形成血栓。后续抗凝多久，要结合这次栓塞的诱因和患者的出血风险判断。');
+  }
+  if (tags.includes('co')) {
+    notes.push('一氧化碳中毒后，即使头痛缓解、碳氧血红蛋白下降，随后几周仍可能出现记忆力下降或走路不稳。这是恢复期仍要复查神经功能的原因。');
+  }
+  if (tags.includes('dka')) {
+    notes.push('糖尿病酮症酸中毒时，血糖常比酮症和酸中毒更早改善。恢复后还要查明此次发作的诱因，例如感染或漏用胰岛素。');
+  }
+  if (tags.includes('highK')) {
+    notes.push('胰岛素可让钾暂时进入细胞，血钾会随之下降。若肾脏排钾仍然不足，血钾可能反弹，所以还要复测并查明高钾的原因。');
+  }
+  if (tags.includes('pancreatitis') && st.biliaryType === 'duct' && st.bileDuctStoneRemoved) {
+    notes.push('内镜取出了堵在胆总管里的结石。如果胆囊内还有结石，以后仍可能再次堵塞胆管，引起胰腺炎。');
+  }
+  return { 结局说明: title, 结案科普: notes.length ? notes : undefined };
 }
 
 function isPracticeRecord(record) {
@@ -4004,7 +4046,7 @@ function archiveCase(st, wardCount) {
     诊断: name,
     热射病入院阶段: { early: '早期高热期', postCooling: '院前已降温，器官损伤期' }[st.heatstrokePresentation],
     结局: caseOutcomeLabel(st),
-    结局说明: dispositionNote(st),
+    ...dischargeDebrief(st),
     签字评估: st.dischargeOutcome,
     耗时: min,
     费用: bill.total,
@@ -4158,6 +4200,8 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
   const empty = r.日志已清理 ? '存储空间不足，此病历的日志已清理。' : (log ? '本例没有操作记录。' : '旧病历未保存操作日志。');
   body.innerHTML = `
     ${retryCase ? '<div class="case-review-retry"><button type="button" class="pill">重开本病例</button><span>从接诊时重新开始，沿用当前病房的现实模式设置。</span></div>' : ''}
+    ${Array.isArray(r.结案科普) && r.结案科普.length ? `<section class="case-review-section case-review-education"><h5>急诊之后</h5>
+      <ul>${r.结案科普.map(note => '<li>' + escapeHtml(note) + '</li>').join('')}</ul></section>` : ''}
     <section class="case-review-section case-review-summary"><h5>病例摘要</h5><dl>
       ${summary.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join('')}</dl></section>
     <section class="case-review-section case-review-score"><h5>${practice ? '练习分明细' : '评分明细'}</h5><table>
@@ -4439,7 +4483,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.2';
+const APP_VERSION = '1.62.3';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5578,6 +5622,9 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.3', notes: [
+    '部分病例在达标结案后新增「急诊之后」，解释本次治疗起了什么作用，以及后续为何还需观察或随访。可在病历中回看。',
+  ] },
   { v: '1.62.2', notes: [
     '七级曲张静脉出血可以单独接诊，也可能合并支气管痉挛、胰岛素相关低血糖或前列腺增生伴急性尿潴留中的一种。六级保留单病种练习。',
   ] },

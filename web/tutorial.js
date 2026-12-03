@@ -24,7 +24,7 @@ const PAGES = [
       <div class="tut-row"><b>4 查体</b><span>同页做床旁查体：瞳孔、双肺听诊、循环灌注、腹部压痛……</span></div>
       <div class="tut-row"><b>5 开检查</b><span>血气、电解质、血常规、心电图、床旁胸片等，有采样与回报时间。</span></div>
       <div class="tut-row"><b>6 处理</b><span>给药、操作（补液、吸氧、导尿、除颤……），然后等起效。</span></div>
-      <div class="tut-row"><b>7 复评结案</b><span>复查关键指标，达标后从菜单办理出院。部分急诊病例还需完成专科交接。</span></div>
+      <div class="tut-row"><b>7 复评结案</b><span>复查关键指标，达标后在菜单选择「办理出院」，即可结束本例。</span></div>
       <div class="tut-note">第一步永远是「先确认他会不会马上死」：气道、呼吸、循环。</div>`,
   },
   {

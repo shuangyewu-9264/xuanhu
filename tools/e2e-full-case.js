@@ -65,6 +65,12 @@ async function main() {
     await page.locator('#btnMenu').click();
     await rows.filter({ hasText: '办理出院' }).click();
     await page.waitForFunction(() => window.__LIFE_GAME.beds.length === 0);
+    const review = page.locator('#detail.on');
+    const education = review.locator('.case-review-education');
+    await education.waitFor();
+    const potassiumEducation = await education.innerText();
+    assert.match(potassiumEducation, /血钾/);
+    assert.equal(await education.locator('button, input, textarea, select, [contenteditable="true"]').count(), 0);
     await page.getByText('分享本例', { exact: true }).click();
     const shareCode = await page.getByLabel('本例分享码').inputValue();
     assert.match(shareCode, /^HX2-/);
@@ -79,13 +85,27 @@ async function main() {
     assert.equal(records.length, 1, '一次出院应写入一份病历');
     assert.equal(records[0].结局, '出院');
     assert.equal(records[0].结局说明, undefined);
+    assert.ok(Array.isArray(records[0].结案科普));
+    assert.match(records[0].结案科普.join('\n'), /血钾/);
     assert.ok(records[0].入院记录.chief.sourceLabel);
     assert.ok(Number.isFinite(records[0].入院记录.vitals.hr));
     assert.ok(entries.some(e => e.cured > 0), '手册应保存治愈记录');
     await page.locator('#lobby [data-act="records"]').click();
     await rows.first().click();
+    assert.equal(await education.innerText(), potassiumEducation);
     await page.getByText('分享本例', { exact: true }).click();
     assert.equal(await page.getByLabel('本例分享码').inputValue(), shareCode);
+
+    await page.evaluate(() => {
+      const records = JSON.parse(localStorage.getItem('life.records'));
+      delete records[0].结案科普;
+      localStorage.setItem('life.records', JSON.stringify(records));
+    });
+    await page.reload();
+    await page.locator('#lobby [data-act="records"]').click();
+    await rows.first().click();
+    await review.getByText('病例摘要', { exact: true }).waitFor();
+    assert.equal(await education.count(), 0, '旧病历应正常打开并省略缺失的结案科普');
     await page.locator('#detailX').click();
     await page.locator('#sheetClose').click();
     await page.locator('#lobby [data-act="consult"]').click();
@@ -132,12 +152,15 @@ async function main() {
     if (await warning.isVisible()) await warning.click();
     await page.locator('#btnMenu').click();
     await rows.filter({ hasText: '办理出院' }).click();
-    await page.locator('#detail.on').getByText('复苏成功，转入监护', { exact: true }).waitFor();
+    await review.getByText('复苏成功，转入监护', { exact: true }).waitFor();
+    assert.match(await education.innerText(), /自主循环/);
     const record = await page.evaluate(() => JSON.parse(localStorage.getItem('life.records'))[0]);
     assert.equal(record.结局, '出院');
     assert.equal(record.结局说明, '复苏成功，转入监护');
+    assert.ok(Array.isArray(record.结案科普));
+    assert.match(record.结案科普.join('\n'), /自主循环/);
     assert.deepEqual(errors, []);
-    console.log('高钾教学病例通过：办理出院，刷新后保留一份病历和手册记录。');
+    console.log('高钾教学病例和复苏病例通过：结局、结案科普、病历和手册记录符合预期。');
   } finally {
     await browser.close();
   }
