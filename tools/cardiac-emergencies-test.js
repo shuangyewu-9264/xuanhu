@@ -219,5 +219,53 @@ function testCardiacEmergencies() {
   console.log('急诊心律病例、鉴别脉搏、起搏指征与稳定出院通过');
 }
 
-if (require.main === module) testCardiacEmergencies();
+function testCalciumProtection() {
+  function bed() {
+    return E.create({ id: 'hyperkalemic-calcium-test', seed: 101, prehospitalAccess: { type: 'piv' },
+      init: { ...G.BASE, k: 8.8, kProd: 0 } }, { name: '测试患者', sex: '男', age: 45, weight: 70, height: 172 });
+  }
+  function give(S, id, dose) {
+    assert.equal(E.orderMedication(S, id, dose, '静推').status, 'given');
+    return S;
+  }
+  const control = bed();
+  const trace = give(bed(), 'calcium', 0.01);
+  const routine = give(bed(), 'calcium', 10);
+  const gluconate = give(bed(), 'calcium', 30);
+  const chloride = give(bed(), 'calcium_cl', 10);
+  assert.ok(trace.caProtectUntil <= trace.t);
+  for (const S of [control, trace, routine, gluconate, chloride]) {
+    assert.equal(S.k, control.k);
+  }
+  for (const S of [control, trace, routine, gluconate, chloride]) step(S, 5);
+  for (const S of [trace, routine, gluconate, chloride]) assert.equal(S.k, control.k);
+  assert.ok(Math.abs(control._vfRisk - trace._vfRisk) < 0.01);
+  assert.ok(trace._vfRisk > routine._vfRisk && routine._vfRisk > gluconate._vfRisk);
+  assert.equal(gluconate._vfRisk, chloride._vfRisk);
+
+  // 旧档仍按原定时间保护，新档保留各次给药的有效作用。
+  function restore(S, legacy = false) {
+    const saved = JSON.parse(JSON.stringify(S));
+    if (legacy) delete saved.calciumProtectionDoses;
+    const restored = { ...saved, cas: S.cas };
+    E.restorePatient(restored, saved);
+    return restored;
+  }
+  for (const S of [restore(gluconate), restore(gluconate, true)]) {
+    const end = S.caProtectUntil;
+    give(S, 'calcium_cl', 10);
+    assert.equal(S.caProtectUntil, end);
+    S.t = end - 2;
+    step(S, 1);
+    const protectedRisk = S._vfRisk;
+    step(S, 1);
+    assert.ok(S._vfRisk > protectedRisk + 0.1);
+  }
+  console.log('钙剂剂量、等元素钙保护、补药不缩短保护与旧档恢复通过');
+}
+
+if (require.main === module) {
+  testCardiacEmergencies();
+  testCalciumProtection();
+}
 module.exports = { drive };

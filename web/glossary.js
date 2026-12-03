@@ -414,7 +414,8 @@ const TERMS = [
   { n: '尿量', abbr: 'UO', unit: 'mL/h', normal: '> 0.5 mL/kg/h', def: '每小时尿量。', why: '是肾灌注与容量的床头指标，比肌酐早数小时。', tags: ['vital'] },
   { n: '混合静脉血氧饱和度', abbr: 'SvO₂', unit: '%', normal: '65–75', def: '肺动脉血的氧饱和度。', why: '降低说明氧输送不足或耗氧增加；是判断"够不够用"的关键指标。', tags: ['organ'] },
   { n: '氧耗', abbr: 'VO₂', unit: 'mL/min', normal: '200–300', def: '每分钟组织消耗的氧。', why: '发热、寒战、抽搐时升高；升高会让原本够用的氧输送变得不够。', tags: ['organ'] },
-  { n: '血钙', abbr: 'Ca', unit: 'mmol/L', normal: '2.1–2.6', def: '血浆钙浓度。', why: '低钙致手足搐搦、QT 延长；高钙致意识障碍与心律失常。', tags: ['lab'] },
+  { n: '血钙', abbr: 'Ca', unit: 'mmol/L', normal: '总钙约 2.1–2.6', def: '血清总钙包括游离钙、蛋白结合钙及与小分子结合的钙。', why: '白蛋白浓度会影响总钙的解读。游戏床旁报告测的是离子钙，使用报告所列的参考范围。', tags: ['lab'] },
+  { n: '离子钙', abbr: 'iCa', unit: 'mmol/L', normal: '本游戏项目参考范围 1.12–1.32', def: '血中游离、具有生理活性的钙。', why: '大量输血或血浆置换时，枸橼酸结合游离钙，可通过床旁离子钙复查。', tags: ['lab'] },
   { n: '血氯', abbr: 'Cl', unit: 'mmol/L', normal: '96–106', def: '血浆氯浓度。', why: '大量生理盐水复苏会致高氯性酸中毒。', tags: ['lab'] },
   { n: '血小板', abbr: 'PLT', unit: '×10⁹/L', normal: '100–300', def: '参与止血的血细胞。', why: '低于 50 出血风险明显升高，低于 20 需输注。', tags: ['lab'] },
   { n: '白细胞', abbr: 'WBC', unit: '×10⁹/L', normal: '4–10', def: '炎症细胞计数。', why: '升高提示感染或应激；极低提示严重感染或骨髓抑制。', tags: ['lab'] },
@@ -462,7 +463,7 @@ BY_KEY_BUILD();
 /* ===== 自动补全：药库里其余药物也能被搜到 ===== */
 const EFFECT_LABELS = {
   svr: '外周阻力', hr: '心率', glu: '血糖', lac: '乳酸', uo: '尿量', sv: '每搏量',
-  k: '血钾', vol: '循环容量', coag: '凝血', temp: '体温', ca: '血钙',
+  k: '血钾', vol: '循环容量', coag: '凝血', temp: '体温', ca: '离子钙',
   halfSaline: '半张液', hco3: '碳酸氢根', hb: '血红蛋白', rr: '呼吸', gcs: '意识',
   spo2: '血氧', infection: '感染负荷', na: '血钠', icp: '颅内压', seizure: '抽搐',
   estrogen: '雌激素', testosterone: '睾酮',

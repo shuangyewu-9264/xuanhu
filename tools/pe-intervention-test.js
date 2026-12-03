@@ -208,6 +208,40 @@ assert.equal(resumedPe.death?.reason, '心脏骤停，复苏失败');
 assert.equal(resumedPe.death.mechanism, '循环衰竭（持续严重低灌注）');
 assert.equal(resumedPe.death.underlyingCause, '急性肺栓塞');
 
+{
+  const spec = G.generate(5, 43, ['pe']);
+  const identity = { name: '测试患者', sex: '男', age: 45, weight: 70, height: 172 };
+  const stableSpec = { ...spec, init: { ...G.BASE, contractility: 0.95, clot: 0.46, pvr: 6.17 } };
+  const untreated = E.create(stableSpec, identity);
+  const antiplatelet = E.create(stableSpec, identity);
+  const anticoagulated = E.create(stableSpec, identity);
+  const highBurdenHeparin = E.create(spec, identity);
+  const highBurdenLysis = E.create(spec, identity);
+  assert.ok(E.give(antiplatelet, 'aspirin'));
+  assert.ok(E.give(anticoagulated, 'heparin', 1200, '泵入'));
+  assert.ok(E.give(highBurdenHeparin, 'heparin', 2000, '静推'));
+  assert.ok(E.give(highBurdenHeparin, 'heparin', 1200, '泵入'));
+  startLysis(highBurdenLysis);
+
+  for (const patient of [untreated, antiplatelet, anticoagulated, highBurdenHeparin, highBurdenLysis]) {
+    advance(patient, 30 * 60);
+  }
+  assert.equal(untreated.clot, antiplatelet.clot, '抗血小板药不替代 PE 抗凝');
+  assert.ok(anticoagulated.clot < untreated.clot, '足量泵入逐步抑制进展');
+  assert.ok(highBurdenHeparin.clot > 0.65, '普通肝素不会像溶栓一样快速清除既有血栓');
+  assert.ok(highBurdenLysis.clot < 0.25, '溶栓可在高负荷病例快速减轻阻塞');
+
+  advance(anticoagulated, 330 * 60);
+  assert.ok(anticoagulated.clot < 0.25 && E.dischargeCheck(anticoagulated).ok, '稳定 PE 可逐步恢复');
+  const atStop = anticoagulated.clot;
+  assert.ok(E.stopPump(anticoagulated, 'heparin'));
+  assert.equal(anticoagulated.clot, atStop, '停药时血栓负荷不跳变');
+  advance(anticoagulated, 30 * 60);
+  assert.ok(anticoagulated.clot <= atStop + 0.01, '药效逐步消退');
+  advance(anticoagulated, 90 * 60);
+  assert.ok(anticoagulated.clot > atStop + 0.05, '未控制病因持续存在时可逐步复发');
+}
+
 const clearedPe = E.create({ id: 'after-pe', tags: ['pe'], init: { ...G.BASE, clot: 0.12, pvr: 2.94, vol: 1.9 } });
 for (let minute = 0; minute < 15 && !E.isArrest(clearedPe); minute++) {
   for (let i = 0; i < 6 && !E.isArrest(clearedPe); i++) E.tick(clearedPe, 10);

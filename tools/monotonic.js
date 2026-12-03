@@ -22,12 +22,13 @@ function run(caseId, setup, minutes) {
 
 const results = [];
 function check(name, values, expect, tol = 0.5, minEffect = 0) {
-  /* expect: 'up' | 'down'；values 按剂量从低到高 */
+  /* expect: 'up' | 'down' | 'flat'；values 按剂量从低到高 */
   let ok = true;
   for (let i = 1; i < values.length; i++) {
     const d = values[i] - values[i - 1];
     if (expect === 'up' && d < -tol) ok = false;
     if (expect === 'down' && d > tol) ok = false;
+    if (expect === 'flat' && Math.abs(d) > tol) ok = false;
   }
   const spread = Math.abs(values[values.length - 1] - values[0]);
   if (spread < minEffect) ok = false;
@@ -69,10 +70,10 @@ function check(name, values, expect, tol = 0.5, minEffect = 0) {
   const v = [0, 5000, 15000].map(d => run('bleed', S => { if (d) E.give(S, 'heparin', d); }, 60).coag);
   check('肝素 0/5000/15000 → 凝血', v, 'down', 0.02);
 }
-/* 8. 氨甲环酸 → 凝血功能升（且不应加快出血） */
+/* 8. 胃肠道出血：氨甲环酸不累加凝血因子 */
 {
   const v = [0, 1, 3].map(d => run('bleed', S => { if (d) E.give(S, 'tranexamic_acid', d); }, 60).coag);
-  check('氨甲环酸 0/1/3 → 凝血', v, 'up', 0.02);
+  check('氨甲环酸 0/1/3 → 胃肠道出血的凝血指数', v, 'flat', 1e-9);
 }
 /* 9. 阿托品 → 心动过缓时心率升 */
 {
@@ -93,7 +94,8 @@ let fail = 0;
 for (const r of results) {
   if (!r.ok) fail++;
   const vals = r.values.map(x => (Math.round(x * 10) / 10).toString()).join('  →  ');
-  console.log(pad(r.name) + pad(r.expect === 'up' ? '↑' : '↓') + ' ' + pad(vals) + (r.ok ? 'PASS' : (r.spread < r.minEffect ? 'FAIL(效应太弱)' : 'FAIL(方向错)')));
+  const direction = { up: '↑', down: '↓', flat: '→' }[r.expect];
+  console.log(pad(r.name) + pad(direction) + ' ' + pad(vals) + (r.ok ? 'PASS' : (r.spread < r.minEffect ? 'FAIL(效应太弱)' : 'FAIL(方向错)')));
 }
 console.log('-'.repeat(92));
 console.log(`${results.length - fail}/${results.length} 通过` + (fail ? `　⚠ ${fail} 项方向错误或剂量无效` : '　全部方向正确'));

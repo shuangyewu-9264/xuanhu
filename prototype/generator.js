@@ -450,13 +450,9 @@ const MODULES = [
     medicalHistory:['糖尿病'],
     goal:['血糖升至 4 以上','意识恢复'],
     /* glu 已由全局判据覆盖 */
-    hint:'先推高浓度葡萄糖，再找原因。磺脲类过量要持续输注。',
+    hint:'先纠正低血糖，再复查指尖血糖。仍在起效的胰岛素可能使血糖再次下降。',
     /* 不再硬把 glu 封在 2.8、gcs 封在 7：引擎用"胰岛素负荷高 → 摄取↑、肝糖输出被压制"
        的自然方程推进；低血糖损伤按剂量×时间积分判死（替代原来的 45 min 计时器） */
-    advance(S, dtMin, E) {
-      const sugar = strongestDrugEffect(S, E, ['dextrose50','dextrose10','glucagon']);
-      S.insulinLoad = Math.max(0, (S.insulinLoad || 0) - 0.12 * sugar * dtMin);
-    },
   },
 
   /* ======================= 六个"改体征 → 改负荷"的模块 ======================= */
@@ -664,9 +660,13 @@ const MODULES = [
     check:S=>[ (S.clot||0)>0.25 ? '右心负荷仍未减轻（血栓未清除）' : null ].filter(Boolean),
     hint:'大面积肺栓塞先给氧、抗凝，血流动力学不稳时溶栓。补液要小心，右心已经撑不住了。',
     advance(S, dtMin, E) {
-      const lysis = 0.050 * E.drugActivity(S, 'alteplase');
-      const hep = 0.012 * clamp((E?.heparinActivity(S) || 0) * 2, 0, 1);
-      S.clot = clamp((S.clot == null ? 0.90 : S.clot) + (0.003 - lysis - hep) * dtMin, 0, 1);
+      const clot = S.clot ?? 0.90;
+      const naturalLysis = 0.0035 * clot;
+      const thrombolysis = 0.050 * E.drugActivity(S, 'alteplase');
+      const anticoagulation = clamp(E.heparinActivity(S) / 0.30, 0, 1);
+      // 肝素抑制新血栓形成；留存的血栓由内源性纤溶或溶栓逐步清除。
+      const newClot = (0.003 + naturalLysis) * (1 - anticoagulation);
+      S.clot = clamp(clot + (newClot - naturalLysis - thrombolysis) * dtMin, 0, 1);
       /* 血栓负荷 → 肺血管阻力（替代原来的 svr 上限钳制） */
       S.pvr = 1.8 + 9.5 * S.clot;
       S.shuntSrc.clot = clamp(0.28 * S.clot, 0, 0.28);

@@ -319,4 +319,72 @@ function longQtBed() {
   assert.ok(hhs.glu > control.glu + 0.1);
 }
 
-console.log('过敏低氧、肾上腺素剂量、长 QT 有效暴露、CYP2C19 慢代谢与高渗病例糖输出验证通过');
+/* 同一低钾 DKA 病例，静推和泵入均有转钾作用，旧医嘱中的目录降糖及降钾不会重复执行。 */
+for (const [route, dose] of [['静推', 10], ['泵入', 7]]) {
+  const control = bed('dka');
+  const treated = bed('dka');
+  control.k = treated.k = 3.2;
+  assert.equal(E.give(treated, 'insulin', dose, route), dose);
+  const saved = JSON.parse(JSON.stringify(treated));
+  saved.pk.at(-1).eff = { k: -0.8, glu: -4 };
+  const restored = { ...saved, cas: treated.cas };
+  E.restorePatient(restored, saved);
+  for (const S of [control, treated, restored]) advance(S, 60);
+  assert.ok(treated.k < control.k - 0.1, route);
+  assert.ok(treated.glu < control.glu - 2, route);
+  assert.ok(treated.ketoneBurden < control.ketoneBurden, route);
+  for (const key of ['k', 'glu', 'ketoneBurden']) assert.equal(restored[key], treated[key], key);
+}
+
+/* 补糖和胰高血糖素升高血糖，各类病例中的胰岛素负荷仍按自身时程消退。 */
+for (const scenario of [
+  { id: 'fixed-hypogly', init: { ...G.BASE, glu: 2.1, insulinLoad: 6 } },
+  G.generate(1, 101, ['hypogly']),
+  G.generate(7, 101, ['varicealBleed', 'hypogly']),
+]) {
+  const control = E.create(scenario, identity);
+  advance(control, 30);
+  assert.ok(control.glu < 3.6);
+  for (const [drug, dose, route] of [
+    ['dextrose50', 25, '静推'], ['dextrose10', 500, '静滴'], ['glucagon', 1, '静推'],
+  ]) {
+    const rescued = E.create(scenario, identity);
+    assert.equal(E.give(rescued, drug, dose, route), dose);
+    advance(rescued, 30);
+    assert.ok(rescued.glu > 4 && rescued.gcs > control.gcs, drug);
+    assert.equal(rescued.insulinLoad, control.insulinLoad, drug);
+  }
+}
+
+/* 单次补糖后可复测出改善，过量胰岛素继续输注则会复发。停输保留已送达的部分。 */
+{
+  function treatment() {
+    const scenario = { ...G.generate(1, 101, ['hypogly']), prehospitalAccess: { type: 'piv' } };
+    const S = E.create(scenario, identity);
+    assert.equal(E.orderMedication(S, 'insulin', 20, '泵入').status, 'given');
+    assert.equal(E.orderMedication(S, 'dextrose50', 25, '静推').status, 'given');
+    advance(S, 8);
+    assert.equal(E.orderTest(S, 'glucose'), S.t + 60);
+    return S;
+  }
+  const continued = treatment();
+  const stopped = treatment();
+  const order = stopped.pk.find(p => p.id === 'insulin');
+  const active = E.insulinActivity(stopped);
+  assert.ok(E.stopInfusion(stopped, order));
+  assert.equal(E.insulinActivity(stopped), active);
+  for (const S of [continued, stopped]) {
+    advance(S, 1);
+    E.pollTests(S);
+    assert.ok(E.reports(S, 'glucose').at(-1).values.glu > 4);
+    advance(S, 66);
+    assert.equal(E.orderTest(S, 'glucose'), S.t + 60);
+    advance(S, 1);
+    E.pollTests(S);
+  }
+  assert.ok(E.reports(continued, 'glucose').at(-1).values.glu < 3.6);
+  assert.ok(E.reports(stopped, 'glucose').at(-1).values.glu > 5);
+  assert.ok(E.insulinActivity(stopped) > 0 && E.insulinActivity(stopped) < E.insulinActivity(continued));
+}
+
+console.log('过敏低氧、肾上腺素剂量、长 QT 有效暴露、CYP2C19 慢代谢、血糖与胰岛素效应验证通过');

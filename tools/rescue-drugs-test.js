@@ -160,6 +160,120 @@ for (const drug of ['fibrinogenConcentrate', 'cryoprecipitate']) {
   assert.equal(treated.pk.at(-1).dose, 0.5);
 }
 
+/* 新开的华法林与既有中毒共用 INR 及维生素 K 依赖因子。 */
+{
+  const identity = { name: '测试患者', sex: '男', age: 45, weight: 70, height: 172 };
+  const create = () => E.create({ id: 'ward-warfarin', init: { ...G.BASE } }, identity);
+  const control = create();
+  const heparin = create();
+  const single = create();
+  const repeated = create();
+  const pcc = create();
+  const combined = create();
+  const treated = [single, repeated, pcc, combined];
+  assert.ok(E.give(heparin, 'heparin'));
+  for (const patient of treated) assert.ok(E.give(patient, 'warfarin'));
+  for (const patient of [control, heparin, ...treated]) advance(patient, 60);
+  assert.equal(lab(single, 'coag').values.inr, 1, '口服后首小时仍无明显 INR 变化');
+  const heparinLab = lab(heparin, 'coag').values;
+  assert.equal(heparinLab.inr, 1);
+  assert.ok(heparinLab.heparinAntiXa > 0 && heparinLab.aptt > 29);
+
+  for (const patient of [control, ...treated]) advance(patient, 180 - patient.t / 60);
+  assert.ok(E.give(repeated, 'warfarin'));
+  for (const patient of [control, ...treated]) advance(patient, 300);
+  const firstInr = lab(single, 'coag').values.inr;
+  assert.ok(firstInr > 1.5 && single.coag < control.coag);
+  assert.ok(lab(repeated, 'coag').values.inr > firstInr + 0.5, '重复给药继续叠加因子缺口');
+  for (const patient of [control, pcc, combined]) {
+    assert.ok(E.give(patient, 'pcc4'));
+    if (patient !== pcc) assert.ok(E.give(patient, 'vitamin_k'));
+    advance(patient, 20);
+    assert.ok(lab(patient, 'coag').values.inr < 1.5);
+    advance(patient, 285);
+  }
+  assert.ok(lab(pcc, 'coag').values.inr > 1.5, '单用 PCC 后仍有残留的华法林作用');
+  assert.ok(lab(combined, 'coag').values.inr < 1.5, '联用维生素 K 维持因子纠正');
+  assert.equal(control.coag, 1, 'PCC 和维生素 K 不提升无缺口患者的凝血值');
+
+  const toxicityControl = bed('warfarinBleed');
+  const toxicityTreated = bed('warfarinBleed');
+  for (const patient of [toxicityControl, toxicityTreated]) stabilizeBleed(patient);
+  assert.ok(E.give(toxicityTreated, 'warfarin'));
+  for (const patient of [toxicityControl, toxicityTreated]) advance(patient, 240);
+  assert.ok(lab(toxicityTreated, 'coag').values.inr > lab(toxicityControl, 'coag').values.inr);
+
+  const legacy = create();
+  assert.ok(E.give(legacy, 'warfarin'));
+  legacy.t = 480 * 60;
+  legacy.coag = 0.66;
+  legacy.coagulationKineticsVersion = 2;
+  E.restorePatient(legacy);
+  assert.equal(legacy.coag, 0.66);
+  assert.ok(legacy.warfarinLoad > 0);
+  const restored = legacy.warfarinLoad;
+  E.restorePatient(legacy);
+  assert.equal(legacy.warfarinLoad, restored, '旧口服医嘱不重复迁移');
+}
+
+/* 氨甲环酸以出血来源筛选短时抗纤溶效应。 */
+{
+  const identity = { name: '测试患者', sex: '男', age: 45, weight: 70, height: 172 };
+  const drug = 'tranexamic_acid';
+  for (const [id, difficulty] of [['trauma', 3], ['bleed', 3], ['amnioticFluidEmbolism', 7]]) {
+    const spec = G.generate(difficulty, 101, [id]);
+    const control = E.create(spec, identity);
+    const treatment = E.create(spec, identity);
+    if (id === 'amnioticFluidEmbolism') {
+      for (const patient of [control, treatment]) {
+        E.setOxygenFlow(patient, 15);
+        E.give(patient, 'norepi', 10, '泵入');
+      }
+    }
+    assert.ok(E.give(treatment, drug));
+    advance(control, 20);
+    advance(treatment, 20);
+
+    assert.equal(treatment.coag, control.coag, '氨甲环酸不累加凝血因子');
+    if (id === 'trauma') {
+      assert.ok(treatment.rbcMass > control.rbcMass);
+      assert.ok(treatment.bleedingSites.trauma > 0, '仍需针对出血源止血');
+    } else if (id === 'amnioticFluidEmbolism') {
+      assert.ok(treatment.afeBloodLoss < control.afeBloodLoss);
+      assert.ok(treatment.fibrinogen < 2, '仍需处理纤维蛋白原缺失');
+    } else {
+      assert.equal(treatment.rbcMass, control.rbcMass, '胃肠道出血无常规获益');
+      assert.equal(treatment.vol, control.vol);
+    }
+  }
+
+  const admission = G.generate(7, 101, ['fallTrauma']).admission;
+  const lateSpec = { id: 'txa-late-trauma', admission, init: { ...G.BASE, bleedingSites: { fallTrauma: 0.01 } } };
+  const lateControl = E.create(lateSpec, identity);
+  const lateTreated = E.create(lateSpec, identity);
+  // 病史记录受伤在入院前 35 分钟，入院 150 分钟后给药已超 3 小时。
+  lateControl.t = lateTreated.t = 150 * 60;
+  assert.ok(E.give(lateTreated, drug));
+  advance(lateControl, 20);
+  advance(lateTreated, 20);
+  assert.ok(E.drugActivity(lateTreated, drug) > 0);
+  assert.equal(lateTreated.rbcMass, lateControl.rbcMass, '伤后超过三小时的用药无早期抗纤溶收益');
+
+  const healthy = E.create({ id: 'txa-timecourse', init: { ...G.BASE } }, identity);
+  assert.ok(E.give(healthy, drug));
+  advance(healthy, 420);
+  assert.equal(E.drugActivity(healthy, drug), 0);
+  assert.equal(E.coagulation(healthy), 1, '效期结束后没有持续性凝血提升');
+
+  healthy.coagulationKineticsVersion = 1;
+  healthy.coag = 1.2789;
+  E.restorePatient(healthy);
+  assert.ok(Math.abs(healthy.coag - 1) < 0.005, '旧版全身性凝血加成不随存档保留');
+  const restored = healthy.coag;
+  E.restorePatient(healthy);
+  assert.equal(healthy.coag, restored, '连续读档不重复扣减');
+}
+
 /* 实际随机入口能抽到每个新病例，病历及会诊码仍依版本和种子复现。 */
 {
   const ids = new Set(['warfarinBleed', 'dabigatranBleed', 'digoxinTox', 'mtxDelayed', 'fibrinogenBleed']);

@@ -789,7 +789,7 @@ function openDrugSheet({ tab = 'all', query = '', expanded = new Set(), scrollTo
   list.scrollTop = scrollTop;
 }
 
-const EFF_NAME = { k:'血钾', na:'血钠', cl:'血氯', ca:'血钙', hco3:'HCO₃⁻', glu:'血糖', lac:'乳酸',
+const EFF_NAME = { k:'血钾', na:'血钠', cl:'血氯', ca:'离子钙', hco3:'HCO₃⁻', glu:'血糖', lac:'乳酸',
                    vol:'血容量', freeWater:'自由水', hb:'血红蛋白', plt:'血小板', wbc:'白细胞', hr:'心率', svr:'血管张力', sv:'心肌收缩力',
                    rr:'呼吸频率', spo2:'血氧', temp:'体温', gcs:'意识', uo:'尿量', infection:'感染负荷', infectionExposure:'模拟感染暴露', cr:'肌酐',
                    coag:'凝血能力', halfSaline:'低渗补液量', icp:'颅内压', estrogen:'雌激素',
@@ -1294,6 +1294,7 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
     const payment = drugPaymentText(it);
     const warn = over ? `⚠ ${doseLabel}明显高于常规，注意中毒风险`
                 : under ? `⚠ ${doseLabel}偏低，可能达不到治疗浓度` : '';
+    const effectText = describeEff(it.eff);
     $('#sheetTitle').innerHTML = `${it.n} <small>${escapeHtml(patient.patient.name)} · ${it.cls}</small>`;
     $('#sheetList').innerHTML = `
       <div style="padding:2px 14px 14px">
@@ -1323,7 +1324,7 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
           ${infusion ? `${rt.r} · 输注时长 ${infusion} 分钟<br>` : ''}
           ${pump ? `持续至手动停泵 · 模拟血药浓度半衰期约 ${pump} 分钟`
             : infusion && (it.cls === '扩容' || it.cls === '血液成分') ? '按实际已输量逐步生效'
-            : `起效 ${rt.on} min · ${infusion ? '药效' : ''}维持 ${rt.du} min`} · 效应 ${describeEff(it.eff) || '—'}
+            : `起效 ${rt.on} min · ${infusion ? '药效' : ''}维持 ${rt.du} min`}${effectText ? ' · 效应 ' + effectText : ''}
           ${it.adverse ? '<br>较大暴露时可能出现：' + describeEff(it.adverse.eff) : ''}
           ${it.note ? '<br>' + escapeHtml(it.note) : ''}
           ${it.clinicalNote ? '<br>临床提示（当前模拟未覆盖） · ' + escapeHtml(it.clinicalNote) : ''}
@@ -2927,7 +2928,7 @@ function monitorReportRows(monitor) {
     k: ['血钾', 'mmol/L', value => value > 5.5 ? ' ↑' : value < 3.5 ? ' ↓' : ''],
     na: ['血钠', 'mmol/L'],
     cl: ['血氯', 'mmol/L'],
-    ca: ['血钙', 'mmol/L'],
+    ca: ['离子钙', 'mmol/L'],
     glu: ['血糖', 'mmol/L'],
     cr: ['肌酐', 'µmol/L'],
     bun: ['尿素氮', 'mmol/L'],
@@ -4454,7 +4455,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.3';
+const APP_VERSION = '1.62.4';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5593,6 +5594,12 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.4', notes: [
+    '胰岛素仍在起效时，补糖后可能再次低血糖。严重少尿时利尿剂排钾减弱，低血钾会增强地高辛对心率的影响。',
+    '阿片类镇痛按累积给药量影响呼吸，纳洛酮可部分逆转。沙丁胺醇和异丙托溴铵通过缓解气道痉挛改善通气。',
+    '肺栓塞中，普通肝素抑制血栓继续形成，溶栓或取栓可更快减轻阻塞。氨甲环酸的止血效果取决于出血来源。',
+    '严重高钾时，静脉钙剂的心肌保护随实际剂量变化。华法林给药和抗凝逆转后的变化可通过复查 INR 观察。',
+  ] },
   { v: '1.62.3', notes: [
     '办理出院后，结算标题按病情显示患者去向。例如，曲张静脉出血止血后转入消化科，心梗冠脉再通后转入心脏监护病房。',
   ] },

@@ -166,7 +166,7 @@ function airwayFindings(S) {
 }
 
 function pupilFindings(S) {
-  const opioid = !(S.naloxoneUntil > S.t) && Math.max(S.opioidDepress || 0, (S._opioidTone || 0) / 4) >= 0.45;
+  const opioid = Math.max(S.opioidDepress || 0, (S._opioidTone || 0) / 4) >= 0.45;
   return {
     miosis: opioid || cholinergic(S) >= 0.4,
     leftDilated: S.hematoma > 0.25 && S.icp >= 0.6,

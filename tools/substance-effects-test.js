@@ -251,6 +251,133 @@ function reloadWithCase(state, spec, omit = []) {
 }
 
 {
+  const spec = { id: 'opioid-respiratory-effects', ...treatedWithAccess, init: { ...CASEGEN.BASE } };
+  const create = () => E.create(spec, patient);
+  const order = (S, id, dose) => assert.equal(E.orderMedication(S, id, dose, '静推').status, 'given');
+  const [control, divided, single] = [create(), create(), create()];
+  order(divided, 'morphine', 5);
+  order(divided, 'morphine', 5);
+  order(single, 'morphine', 10);
+  assert.equal(divided.addict, single.addict, '同一时刻分次给药只计一次暴露');
+  const previousVersion = reloadWithCase({ ...divided, addict: 2 / 12, opioidDependenceVersion: 1 }, spec);
+  assert.equal(previousVersion.addict, single.addict);
+  const firstDose = create();
+  order(firstDose, 'morphine', 5);
+  const sameTime = reloadWithCase(firstDose, spec);
+  order(sameTime, 'morphine', 5);
+  assert.equal(sameTime.addict, single.addict, '读档保留该时刻已计入的暴露');
+  for (const S of [control, divided, single]) advance(S, 5);
+  assert.ok(divided.vt < control.vt && divided.paco2 > control.paco2 + 5);
+  assert.deepEqual([divided.vt, divided.paco2, divided.gcs], [single.vt, single.paco2, single.gcs]);
+
+  const [untreated, trace, partial, reference] = [create(), create(), create(), create()];
+  for (const S of [untreated, trace, partial, reference]) order(S, 'morphine', 5);
+  order(trace, 'naloxone', 0.000004);
+  order(partial, 'naloxone', 0.2);
+  order(reference, 'naloxone', 0.4);
+  for (const S of [untreated, trace, partial, reference]) advance(S, 5);
+  assert.ok(Math.abs(trace.paco2 - untreated.paco2) < 0.01);
+  assert.ok(reference.paco2 + 1 < partial.paco2 && partial.paco2 + 1 < untreated.paco2);
+  const restored = reloadWithCase(partial, spec);
+  assert.equal(advance(restored, 1).paco2, advance(partial, 1).paco2);
+
+  const fentanyl = create();
+  order(fentanyl, 'fentanyl', 50);
+  const legacy = reloadWithCase({ ...fentanyl, addict: 50 / 60 }, spec, ['opioidDependenceVersion']);
+  for (const S of [fentanyl, legacy]) {
+    advance(S, 150);
+    assert.equal(S.withdraw, 0, '单次常规芬太尼给药停效后不触发戒断');
+    assert.equal(S.gcs, 15);
+  }
+}
+
+{
+  const spec = { ...E.CASES.opioid, ...treatedWithAccess };
+  const [control, redosed, partial, reversed] = Array.from({ length: 4 }, () => E.create(spec, patient));
+  for (const S of [control, redosed, partial, reversed]) E.ACTIONS.intubate.apply(S);
+  assert.equal(E.orderMedication(partial, 'naloxone', 0.05, '静推').status, 'given');
+  assert.equal(E.orderMedication(reversed, 'naloxone', 0.4, '静推').status, 'given');
+  for (const S of [control, redosed, partial, reversed]) advance(S, 6);
+  assert.equal(partial.rr, reversed.rr, '机控频率独立于阿片拮抗程度');
+  assert.ok(partial.spontaneousCO2 > reversed.spontaneousCO2 + 30);
+  assert.ok(E.examine(partial, 'pupils').rows.every(row => row.value === '明显缩小'));
+  assert.ok(E.examine(reversed, 'pupils').rows.every(row => row.value !== '明显缩小'));
+  advance(reversed, 49);
+  assert.ok(reversed.opioidDepress > 0.3 && reversed.spontaneousCO2 > 55, '拮抗消退后仍可出现抑制');
+
+  for (const S of [control, redosed]) advance(S, 114);
+  assert.equal(E.orderMedication(redosed, 'fentanyl', 50, '静推').status, 'given');
+  for (const S of [control, redosed]) advance(S, 10);
+  assert.equal(control.opioidDepress, redosed.opioidDepress, '院前中毒独立清除');
+  assert.equal(control.paco2, redosed.paco2);
+  assert.ok(redosed.spontaneousCO2 > control.spontaneousCO2 + 20, '追加药仅改变自主通气评估');
+}
+
+{
+  const spec = { ...E.CASES.opioid, ...treatedWithAccess };
+  const full = E.create(spec, patient);
+  E.ACTIONS.intubate.apply(full);
+  const order = (S, dose) => assert.equal(E.orderMedication(S, 'naloxone', dose, '静推').status, 'given');
+  order(full, 0.4);
+  advance(full, 40);
+  const partial = reloadWithCase(full, spec);
+  const legacy = reloadWithCase({ ...full, pk: full.pk.filter(p => p.id !== 'naloxone') }, spec);
+  order(partial, 0.2);
+  order(legacy, 0.000004);
+  for (const S of [full, partial, legacy]) advance(S, 5);
+  assert.equal(partial.spontaneousCO2, full.spontaneousCO2);
+  assert.equal(legacy.spontaneousCO2, full.spontaneousCO2, '追加微量医嘱保留旧档的完整拮抗窗口');
+  const restored = reloadWithCase(legacy, spec);
+  for (const S of [full, partial, legacy, restored]) advance(S, 8);
+  assert.ok(partial.spontaneousCO2 > 55 && partial.spontaneousCO2 < full.spontaneousCO2 - 10);
+  assert.ok(Math.abs(full.spontaneousCO2 - legacy.spontaneousCO2) < 0.02, '旧档完整窗口到期后只有微量医嘱继续起效');
+  assert.equal(restored.spontaneousCO2, legacy.spontaneousCO2);
+}
+
+{
+  const salbutamol = ['salbutamol', 2.5, '吸入'];
+  const ipratropium = ['ipratropium', 0.5, '吸入'];
+  const prepare = (spec, orders) => {
+    const S = E.create(spec, patient);
+    for (const order of orders) assert.equal(E.orderMedication(S, ...order).status, 'given');
+    return S;
+  };
+  const run = (S, minutes) => {
+    for (let seconds = 0; seconds < minutes * 60 && S.running; seconds += 10) {
+      E.tick(S, 10);
+      CASEGEN.step(S, 10, E);
+    }
+    return S;
+  };
+  const edema = { ...CASEGEN.generate(2, 101, ['edema']), ...treatedWithAccess };
+  const edemaControl = run(prepare(edema, []), 20);
+  for (const [order, rr, spo2] of [[salbutamol, -3, 4], [ipratropium, -2, 3]]) {
+    const treated = prepare(edema, [order]);
+    const old = { ...treated, pk: treated.pk.map(p => ({ ...p, eff: { ...p.eff, rr, spo2 } })) };
+    const restored = run(reloadWithCase(old, edema), 20);
+    run(treated, 20);
+    assert.equal(treated.airwayResistance, edemaControl.airwayResistance);
+    assert.equal(treated.mod.rr, edemaControl.mod.rr);
+    assert.equal(treated.mod.spo2, edemaControl.mod.spo2);
+    assert.ok(Math.abs(treated.spo2 - edemaControl.spo2) < 1, '肺水肿无可逆痉挛，吸入药无直接氧合增益');
+    assert.deepEqual([restored.spo2, restored.rr, restored.k], [treated.spo2, treated.rr, treated.k]);
+  }
+
+  const asthma = { ...CASEGEN.generate(2, 101, ['asthma']), ...treatedWithAccess };
+  const [asthmaControl, onlyIpratropium, onlySalbutamol, combined] =
+    [[], [ipratropium], [salbutamol], [salbutamol, ipratropium]].map(orders => run(prepare(asthma, orders), 10));
+  assert.ok(onlyIpratropium.airwayResistance < asthmaControl.airwayResistance - 0.08);
+  assert.ok(onlyIpratropium.spo2 > asthmaControl.spo2 + 1);
+  assert.ok(onlySalbutamol.airwayResistance < onlyIpratropium.airwayResistance - 0.2);
+  assert.ok(combined.airwayResistance < onlySalbutamol.airwayResistance - 0.08 && combined.spo2 > onlySalbutamol.spo2);
+
+  const highK = { ...E.CASES.hyperkalemia, ...treatedWithAccess };
+  const highKControl = run(prepare(highK, []), 20);
+  const potassiumShift = run(prepare(highK, [salbutamol]), 20);
+  assert.ok(potassiumShift.k < highKControl.k - 0.05 && potassiumShift.hr > highKControl.hr + 2);
+}
+
+{
   const spec = { id: 'absorbed-pesticide-treatment', ...treatedWithAccess,
     init: { ...CASEGEN.BASE, tox: { op: 2 } } };
   const [control, atropine, smallDose, oxime] = Array.from({ length: 4 }, () => E.create(spec, patient));

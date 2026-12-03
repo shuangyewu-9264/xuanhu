@@ -318,7 +318,10 @@ const DRUGS = {
   calcium: { cost: 45, name: '葡萄糖酸钙', unit: 'mL', defaultDose: 10, routes: ['静推'],
     ke: 1.2, dur: 45,
     desc: '提高心肌阈电位，拮抗高钾的心脏毒性。起效 1–3 min，持续 30–60 min。不降钾。',
-    apply: (S, dose) => { S.caProtectUntil = S.t + 45 * 60; S.log.push(['给药', '葡萄糖酸钙 10 mL 静推', 'good']); } },
+    apply: (S, dose) => {
+      giveCalciumProtection(S, 'calcium', dose, DRUGS.calcium.dur);
+      S.log.push(['给药', `葡萄糖酸钙 ${dose} mL 静推`, 'good']);
+    } },
   insulin: { cost: 28, name: '胰岛素', unit: 'U', defaultDose: 10, routes: ['静推', '输液', '泵入'],
     ke: 0.045, dur: 300,
     desc: '促钾向细胞内转移，同时降糖。起效 15–30 min，峰值 30–60 min，持续 4–6 h。必须配伍葡萄糖。',
@@ -1141,6 +1144,24 @@ function restorePatient(S, saved = S) {
   // Keep the original clock/dose of pre-update orders; retire the former generic infection effect.
   for (const order of S.pk || []) {
     if (order.id === 'entecavir' && order.eff?.infection < 0) order.eff = { ...order.eff, infection: 0 };
+    if ((order.id === 'salbutamol' || order.id === 'ipratropium') && (order.eff?.rr || order.eff?.spo2)) {
+      // Old orders also changed breathing and oxygenation outside the airway model.
+      order.eff = { ...order.eff, rr: 0, spo2: 0 };
+    }
+  }
+  restoreNaloxone(S, saved);
+  if (saved.opioidDependenceVersion !== 2) {
+    const previousOpioids = (S.given || []).filter(order => root.SUBSTANCES?.byId(order.id)?.cls === '阿片');
+    if (previousOpioids.length) {
+      S.addict = 0;
+      delete S.opioidDependenceDose;
+      for (const order of previousOpioids) {
+        const drug = root.SUBSTANCES.byId(order.id);
+        const reference = drug.routes.find(route => route.r === order.route)?.d ?? drug.dose;
+        recordOpioidDependence(S, order.t, order.d / reference);
+      }
+    }
+    S.opioidDependenceVersion = 2;
   }
   /* 旧版高渗病例保存的 0.05 是增量。以重建病例的总肝糖输出为下限。 */
   if (S.tags?.includes('hhs')) S.glucoseIn = Math.max(S.glucoseIn || 0, S.cas?.init?.glucoseIn || 0);
@@ -1208,12 +1229,12 @@ function create(caseId, identity = IDENTITY) {
     tpeBurdenRelief: 0,
     caProtectUntil: -1, dialysisUntil: -1, o2: 0, fio2: ROOM_AIR_OXYGEN, oxygenFlow: 0, mapBoost: 0,
     bleedStopped: false, cost: 0, drugCost: 0, drugCostPartial: false, events: [], arrests: 0, infection: 0,
-    coag: 1.0, coagulationKineticsVersion: 1, tox: { benzo: 0, op: 0, apap: 0 }, env: makeEnv(),
+    coag: 1.0, coagulationKineticsVersion: 3, tox: { benzo: 0, op: 0, apap: 0 }, env: makeEnv(),
     tensionPTX: 0, pleuralCollapseSince: null, reExpand: 0,
     bleedPressDep: 0, externalBleed: false, coHb: 0, vent: 0,
     ventFlow: VENT_DEFAULT_FLOW, ventRate: VENT_DEFAULT_RATE, ventFio2: null,
     paced: 0, tamponade: 0, tca: 0, hematoma: 0, stemi: 0, seizure: 0, drugSeizure: 0,
-    addict: 0, lastOpioidAt: -1e9, withdraw: 0,
+    addict: 0, lastOpioidAt: -1e9, withdraw: 0, opioidDependenceVersion: 2,
 
     /* ===== v0.3 新增状态量 ===== */
     interstitium: 11.0,          // 组织间液（L，正常 11）
@@ -1398,6 +1419,9 @@ function applyDelta(S, key, d) {
     case 'estrogen': S.estrogenExo = clamp((S.estrogenExo || 0) + d, -1, 1.5); break;
     case 'testosterone': S.testosteroneExo = clamp((S.testosteroneExo || 0) + d, -1, 1.5); break;
     case 'coag': S.coag = clamp((S.coag || 1) + d, 0.05, 2.0); break;
+    case 'vitaminK':
+      if (S.warfarinLoad > 0) root.SUBSTANCES?.applyRescueEffect(S, key, d);
+      break;
     case 'pao2': S.endCapillaryPo2 = clamp(S.endCapillaryPo2 + d, 0, INSPIRED_DRY_GAS_PRESSURE); break;
     case 'cr':
       /* 肌酐不再被直接改写：nephrotoxin 通过降低肾清除表达（见 tick） */
@@ -1928,6 +1952,43 @@ function advanceNaloxone(S) {
   }
 }
 
+function naloxoneOrderStart(order) {
+  return order.antagonismStartsAt ?? order.t + (order.onset || 0) * 60;
+}
+
+function restoreNaloxone(S, saved) {
+  if (Number.isFinite(saved.legacyNaloxoneUntil)) {
+    S.legacyNaloxoneUntil = saved.legacyNaloxoneUntil;
+    return;
+  }
+  const until = saved.naloxoneUntil;
+  if (!(until > S.t)) return;
+  const hasOrderForWindow = (S.pk || []).some(order => order.id === 'naloxone' && order.antagonismStartsAt == null &&
+    Math.abs(naloxoneOrderStart(order) + order.dur * 60 - until) < 1e-7);
+  if (!hasOrderForWindow) S.legacyNaloxoneUntil = until;
+}
+
+function naloxoneBlock(S) {
+  if (S.legacyNaloxoneUntil > S.t) return 1;
+  if (!(S.naloxoneUntil > S.t)) return 0;
+  let block = 0;
+  for (const order of S.pk || []) {
+    if (order.id !== 'naloxone') continue;
+    const startsAt = naloxoneOrderStart(order);
+    if (startsAt <= S.t && S.t < startsAt + order.dur * 60) block += order.scale ?? 1;
+  }
+  return Math.min(1, block);
+}
+
+function recordOpioidDependence(S, at, referenceDoses) {
+  if (!(referenceDoses > 0) || !Number.isFinite(at)) return;
+  // Simultaneous orders share one exposure, independent of how the dose was entered.
+  const previous = S.opioidDependenceDose?.at === at ? S.opioidDependenceDose.amount : 0;
+  const amount = Math.min(1, previous + referenceDoses);
+  S.opioidDependenceDose = { at, amount };
+  S.addict = Math.min(1, (S.addict || 0) + (amount - previous) / 12);
+}
+
 function flumazenilBlock(S) {
   let block = 0;
   for (const p of S.pk || []) if (p.id === 'flumazenil') block += p.scale * bolusActivity(p, S.t);
@@ -2230,6 +2291,13 @@ function neutralizeHeparin(S, doseScale) {
   }
 }
 
+function addWarfarinExposure(S, coagulationLoss) {
+  if (!(coagulationLoss > 0)) return;
+  const before = root.SUBSTANCES.warfarinEffect(S);
+  S.warfarinLoad = (S.warfarinLoad || 0) + coagulationLoss / 0.66;
+  applyDelta(S, 'coag', -0.66 * (root.SUBSTANCES.warfarinEffect(S) - before));
+}
+
 function isHeparinAspirinInteraction({ a, b }) {
   return a === '阿司匹林' && b === '肝素';
 }
@@ -2243,6 +2311,7 @@ function bolusEffectModifier(order, elapsed, lag, ke) {
 function recordProcedureStimulus(S, procedure) {
   if (isArrest(S)) return;
   let ketamine = 0, opioid = 0;
+  const opioidAvailable = 1 - naloxoneBlock(S);
   for (const p of S.pk || []) {
     const sub = root.SUBSTANCES?.byId(p.id);
     if (p.id !== 'ketamine' && sub?.cls !== '阿片') continue;
@@ -2250,7 +2319,7 @@ function recordProcedureStimulus(S, procedure) {
     if (age < 0 || age > p.dur * 1.8) continue;
     const effect = p.scale * bolusEffectModifier(p, age, (p.onset || 0) * 0.35, Math.LN2 / Math.max(1, p.dur / 4.5));
     if (p.id === 'ketamine') ketamine += effect;
-    else if (!(S.naloxoneUntil > S.t)) opioid += effect;
+    else opioid += effect * opioidAvailable;
   }
   const awake = clamp((S.gcs - 6) / 7, 0, 1);
   const strength = awake * (1 - clamp(ketamine + opioid * 0.6, 0, 1));
@@ -2290,13 +2359,26 @@ function afeVisibleBleeding(S) {
   return S.afeBleedRate >= AFE_VISIBLE_BLEED_RATE;
 }
 
-function advanceAfeBleeding(S, dtMin, clotting) {
+const TRAUMATIC_BLEEDING_SITES = ['trauma', 'spleen', 'fallTrauma'];
+
+function traumaOnset(S) {
+  const recorded = S.cas?.admission?.history?.find(event => event.source === '现场人员转述' &&
+    TRAUMATIC_BLEEDING_SITES.includes(event.moduleId) && Number.isFinite(event.minutesBefore));
+  const chiefMinutes = TRAUMATIC_BLEEDING_SITES.includes(S.cas?.cases?.[0]) ? S.cas.chiefMinutesBefore : null;
+  return -(recorded?.minutesBefore ?? chiefMinutes ?? 0) * 60;
+}
+
+function tranexamicBleedingReduction(S, onsetAt) {
+  return 0.22 * drugActivity(S, 'tranexamic_acid', Infinity, order => order.t <= onsetAt + 3 * 3600);
+}
+
+function advanceAfeBleeding(S, dtMin, clotting, antifibrinolysis) {
   const placentaSite = Math.exp(-S.t / (55 * 60));
   const fibrinogenDeficit = clamp((2.2 - (S.fibrinogen ?? 2.6)) / 1.3, 0, 1);
   const plateletDeficit = clamp((110 - S.plt) / 85, 0, 1);
   const factorDeficit = clamp((0.85 - clotting) / 0.55, 0, 1);
   const impairment = 0.58 * fibrinogenDeficit + 0.18 * plateletDeficit + 0.24 * factorDeficit;
-  const rate = 0.170 * (S.afeSeverity ?? 1) * placentaSite * impairment ** 1.5;
+  const rate = 0.170 * (S.afeSeverity ?? 1) * placentaSite * impairment ** 1.5 * (1 - antifibrinolysis);
   const wasVisible = afeVisibleBleeding(S);
   S.afeBleedRate = rate < 0.0005 ? 0 : rate;
   if (afeVisibleBleeding(S) !== wasVisible) {
@@ -2401,17 +2483,23 @@ function coagulation(S) {
 }
 
 function restoreCoagulation(S, saved) {
-  if (saved.coagulationKineticsVersion === 1) return;
-  S.coagulationKineticsVersion = 1;
+  const previousVersion = saved.coagulationKineticsVersion ?? 0;
+  if (previousVersion >= 3) return;
+  S.coagulationKineticsVersion = 3;
   const substances = root.SUBSTANCES;
-  if (!substances || !Number.isFinite(saved.coag) || S.bleedRate > 0 || S.warfarinLoad > 0 || S.dabigatranLoad > 0 ||
-      saved.given?.some(order => order.id === 'protamine')) return;
+  if (!substances || !Number.isFinite(saved.coag)) return;
 
-  // 旧版把临时抗凝、溶栓效应积分进凝血基线。按给药记录估算可恢复部分，并保留基础病和肝损的限制。
+  const restoreLegacyAnticoagulation = previousVersion === 0 && !(S.bleedRate > 0 || S.warfarinLoad > 0 ||
+    S.dabigatranLoad > 0 || saved.given?.some(order => order.id === 'protamine'));
+  // 按旧版给药记录估算曾写入凝血基线的临时药效。
   let legacyLoss = 0;
+  let legacyTranexamicSupport = 0;
+  let legacyWarfarinLoss = 0;
   for (const order of saved.given || []) {
-    if ((order.id !== 'heparin' && order.id !== 'alteplase') || order.pumpAction ||
-        !Number.isFinite(order.t) || !(order.d > 0)) continue;
+    const tranexamic = previousVersion < 2 && order.id === 'tranexamic_acid';
+    const anticoagulation = restoreLegacyAnticoagulation && (order.id === 'heparin' || order.id === 'alteplase');
+    const warfarin = order.id === 'warfarin';
+    if (!(tranexamic || anticoagulation || warfarin) || order.pumpAction || !Number.isFinite(order.t) || !(order.d > 0)) continue;
     const drug = substances.byId(order.id);
     const route = drug.routes?.find(route => route.r === order.route);
     if (route?.pumpHalfLife) continue;
@@ -2419,12 +2507,25 @@ function restoreCoagulation(S, saved) {
     const lag = (route?.on ?? drug.onset) * 0.35;
     const elapsed = Math.min((S.t - order.t) / 60, duration * 1.8);
     const integrated = -Math.expm1(-Math.LN2 * Math.max(0, elapsed - lag) / Math.max(1, duration / 4.5));
-    legacyLoss -= drug.eff.coag * order.d / (route?.d ?? drug.dose) * integrated;
+    // 1.62.3 及以前的氨甲环酸曾把每个标准剂量的 0.28 永久计入凝血。
+    const oldEffect = tranexamic ? 0.28 : drug.eff.coag;
+    const delta = oldEffect * order.d / (route?.d ?? drug.dose) * integrated;
+    if (tranexamic) legacyTranexamicSupport += delta;
+    else if (warfarin) legacyWarfarinLoss -= delta;
+    else legacyLoss -= delta;
   }
-  const interaction = substances.INTERACTIONS.find(isHeparinAspirinInteraction);
-  legacyLoss -= (interaction?.eff.coag ?? 0) * clamp(saved._ixAcc?.['阿司匹林|肝素'] ?? 0, 0, 1);
-  const ceiling = Math.min(S.cas?.init?.coag ?? 1, 1 - 0.78 * (S.hepatotox || 0));
-  S.coag = Math.max(saved.coag, Math.min(ceiling, saved.coag + legacyLoss));
+  const baseline = Math.min(S.cas?.init?.coag ?? 1, 1 - 0.78 * (S.hepatotox || 0));
+  if (restoreLegacyAnticoagulation) {
+    const interaction = substances.INTERACTIONS.find(isHeparinAspirinInteraction);
+    legacyLoss -= (interaction?.eff.coag ?? 0) * clamp(saved._ixAcc?.['阿司匹林|肝素'] ?? 0, 0, 1);
+    S.coag = Math.max(S.coag, Math.min(baseline, S.coag + legacyLoss));
+  }
+  // 较复杂的旧病例可能也有其他凝血变化，只撤去可辨认的高于基线部分。
+  S.coag -= Math.min(legacyTranexamicSupport, Math.max(0, S.coag - baseline));
+  // 已记录的凝血指数不变，将旧口服医嘱可辨认的缺口移入 INR 与逆转共用的负荷。
+  const unmatchedLoss = Math.max(0, baseline - S.coag - 0.66 * substances.warfarinEffect(S));
+  const restoredWarfarinLoss = Math.min(legacyWarfarinLoss, unmatchedLoss);
+  if (restoredWarfarinLoss > 0) S.warfarinLoad = (S.warfarinLoad || 0) + restoredWarfarinLoss / 0.66;
 }
 
 function isTimedCirculatorySupport(order) {
@@ -2849,6 +2950,36 @@ function logInfusionStart(S, order) {
   S.log.push([fmt(S.t), label, 'good', S.t, null, true]);
 }
 
+function giveCalciumProtection(S, id, dose, duration) {
+  const previous = S.calciumProtectionDoses ??
+    (S.caProtectUntil > S.t ? [{ fraction: 1, until: S.caProtectUntil }] : []);
+  // 两种 10% 制剂按元素钙折算，30 mL 葡萄糖酸钙约等于 10 mL 氯化钙。
+  const referenceDose = id === 'calcium_cl' ? 10 : 30;
+  const until = S.t + duration * 60;
+  S.calciumProtectionDoses = previous.filter(order => order.until > S.t);
+  S.calciumProtectionDoses.push({ fraction: Math.min(1, dose / referenceDose), until });
+  S.calciumProtectionDoses.sort((a, b) => b.until - a.until);
+  // 原有提示窗口以游戏的常规葡萄糖酸钙剂量为标尺。
+  let remainingFraction = 0;
+  S.caProtectUntil = -1;
+  for (const order of S.calciumProtectionDoses) {
+    remainingFraction += order.fraction;
+    if (remainingFraction >= 1 / 3) {
+      S.caProtectUntil = order.until;
+      break;
+    }
+  }
+}
+
+function hyperkalemicRhythmThreshold(S) {
+  const doses = S.calciumProtectionDoses;
+  const protection = doses
+    ? doses.reduce((total, order) => S.t < order.until ? total + order.fraction : total, 0)
+    : Number(S.t < S.caProtectUntil);
+  // 按已给的钙量抑制高钾传导风险，阈值增幅为模拟校准。
+  return 7.4 + 3 * Math.min(1, protection);
+}
+
 function give(S, drugId, dose, route, bill = true) {
   if (dose != null && !(Number.isFinite(dose) && dose > 0)) return null;
   const SUB = root.SUBSTANCES;
@@ -2903,7 +3034,10 @@ function give(S, drugId, dose, route, bill = true) {
       if (s.eff && s.eff.testosterone) S.testosteroneExo = clamp((S.testosteroneExo || 0) + s.eff.testosterone * scale, -1, 1.6);
       logInteractionWarnings(S, s.n);
       /* —— 特殊机制 —— */
-      if (s.cls === '阿片') { S.lastOpioidAt = S.t; S.addict = clamp((S.addict || 0) + d / 60, 0, 1); }
+      if (s.cls === '阿片') {
+        S.lastOpioidAt = S.t;
+        recordOpioidDependence(S, S.t, scale);
+      }
       if (s.id === 'paracetamol' || s.id === 'acetaminophen') S.tox.apap += d;
       if (s.id === 'nacetylcysteine' && !infusionMinutes) S.tox.apap = 0;
       if (s.id === 'organophosphate') S.tox.op += d;
@@ -2913,7 +3047,7 @@ function give(S, drugId, dose, route, bill = true) {
         const label = `给予 ${s.n} ${d}${s.unit}（${route || s.route || '静推'}${s.id === 'ketamine' ? '，共 ' + r1(d * S.patient.weight) + ' mg' : ''}）`;
         S.log.push([fmt(S.t), label, 'good', S.t, null, true]);
       }
-      if (s.id === 'calcium' || s.id === 'calcium_cl') S.caProtectUntil = S.t + (s.dur || 45) * 60;
+      if (s.id === 'calcium' || s.id === 'calcium_cl') giveCalciumProtection(S, s.id, d, s.dur);
       if (s.id === 'insulin' && !infusionMinutes) S.eff.insulin = Math.min(3.5, S.eff.insulin + d / 10);
       /* 苯二氮卓：终止癫痫发作（但也会压低意识——这是本病例的教学点） */
       if ((s.id === 'diazepam' || s.id === 'lorazepam' || s.id === 'midazolam') && (S.seizure || 0) > 0)
@@ -3066,10 +3200,15 @@ function drugInducedDiuresis(S) {
   return (S.diuresis || 0) + (dopamine ? dopamine.eff.uo * pumpEffect(S, 'dopamine') : 0);
 }
 
+// 利尿和药物引起的尿钾丢失都受残余肾功能限制。膀胱引流单独影响可观察的尿量。
+function renalDiureticCapacity(S) {
+  return clamp(S.renalFactor ?? 1, 0.05, 1);
+}
+
 function urineOutput(S, renalPerf, includeOsmoticDiuresis = true, drugDiuresis = drugInducedDiuresis(S)) {
   const volFactor = clamp((S.vol - 2.3) / 2.1, 0.02, 1.6);
   const osmoticDiuresis = includeOsmoticDiuresis ? clamp((S.glu - 12) * 0.28, 0, 4.5) : 0;
-  const renalCapacity = clamp(S.renalFactor ?? 1, 0.05, 1);
+  const renalCapacity = renalDiureticCapacity(S);
   const nativeCapacity = S.tags.includes('aki') ? renalCapacity : 1;
   const outflowLimit = S.tags.includes('bph') && !S.urineDrained ? 0.08 : 10;
   const nativeOutput = (0.95 * renalPerf * volFactor + osmoticDiuresis) * nativeCapacity;
@@ -3379,11 +3518,13 @@ function advancePhysiology(S, dtSec) {
    * 会一路叠加到封顶（例如每 15 min 追加多巴酚丁胺 → HR +60，肺水肿永远压不下来）。 */
   const drugMod = makeMod();
   let feverReduction = 0;
+  let newWarfarinLoss = 0;
   let clopidogrelDelta = 0;
   let opioidTone = 0;
+  const opioidBoluses = new Map();
   let arrestEpinephrine = 0;
   advanceNaloxone(S);
-  const opioidAntagonized = S.t < (S.naloxoneUntil ?? -1);
+  const opioidAvailable = 1 - naloxoneBlock(S);
   const concOf = {};   /* 药名 → 当前有效浓度，供相互作用按 PK 时程缩放 */
   const adverseExposures = new Map();
   S.thyroidReplacement = 0;
@@ -3423,7 +3564,10 @@ function advancePhysiology(S, dtSec) {
     const ke = Math.LN2 / hl;
     const lag = Math.max(0, p.onset || 0) * 0.35;   // 起效延迟
     const sub = root.SUBSTANCES?.byId(p.id);
-    const temporaryCoagulation = p.id === 'heparin' || p.id === 'alteplase' || p.id === 'protamine';
+    const separateCoagulationEffect = p.id === 'heparin' || p.id === 'alteplase' ||
+      p.id === 'protamine' || p.id === 'tranexamic_acid';
+    // 胰岛素的降糖与转钾统一由效应室结算，包括仍带目录效应的旧医嘱。
+    const effects = p.id === 'insulin' ? null : p.eff;
     const infusion = p.infusionMinutes;
     if (infusion) {
       const finishedAt = p.t + infusion * 60;
@@ -3446,11 +3590,11 @@ function advancePhysiology(S, dtSec) {
       const supplied = (clamp(age, 0, deliveredMinutes) - clamp(previousAge, 0, deliveredMinutes)) / infusion;
       const released = Math.max(0, supplied - active + infusionActivity(previousAge, infusion, ke, deliveredMinutes));
       const effectScale = pumpEffectScale(p.scale * active);
-      for (const key in p.eff) {
-        if (key === 'coag' && temporaryCoagulation) continue;
+      for (const key in effects) {
+        if (key === 'coag' && separateCoagulationEffect) continue;
         if (key === 'icp' && !p.doseEffectsOnDelivery) continue;
         if (MOD_KEYS.includes(key)) {
-          const effect = p.eff[key] * effectScale;
+          const effect = effects[key] * effectScale;
           if (key === 'temp' && effect < 0 && ['NSAID', '解热镇痛', '糖皮质激素'].includes(sub?.cls)) feverReduction -= effect;
           else drugMod[key] += effect;
         } else {
@@ -3458,7 +3602,7 @@ function advancePhysiology(S, dtSec) {
           const continuousEffect = key === 'seizure' || (p.doseEffectsOnDelivery && key === 'infection') ||
             root.SUBSTANCES?.isRescueInfusionEffect?.(key);
           const fraction = p.doseEffectsOnDelivery && DELIVERY_EFFECTS.has(key) ? delivered : continuousEffect ? supplied : released;
-          const delta = p.eff[key] * p.scale * fraction;
+          const delta = effects[key] * p.scale * fraction;
           if (key === 'coag' && (p.id === 'ffp' || p.id === 'c_plasma')) {
             S.plasmaFactorSupport = Math.min(1, (S.plasmaFactorSupport || 0) + delta);
           } else applyDelta(S, key, delta);
@@ -3481,9 +3625,11 @@ function advancePhysiology(S, dtSec) {
        替代原来"一给就指数衰减、10 分钟后效应基本消失"的写法——
        那是去甲肾上腺素 32 μg/min 只升 4 mmHg 的原因。 */
     // 纳洛酮通过专用拮抗状态起效；旧存档中的通用兴奋效应也不再叠加。
-    if (p.id === 'naloxone' || (sub?.cls === '阿片' && opioidAntagonized)) continue;
+    const opioid = sub?.cls === '阿片';
+    if (p.id === 'naloxone' || (opioid && opioidAvailable === 0)) continue;
     const cMod = !activeAtStepEnd ? 0 : BENZODIAZEPINES.has(p.id)
-      ? bolusActivity(p, S.t) * benzoAvailable : bolusEffectModifier(p, el, lag, ke);
+      ? bolusActivity(p, S.t) * benzoAvailable
+      : bolusEffectModifier(p, el, lag, ke) * (opioid ? opioidAvailable : 1);
     concOf[p.n] = (concOf[p.n] || 0) + p.scale * cMod;
     if (THYROID_THERAPY.has(p.id)) {
       const activity = (S.thyroidTherapyActivity[p.id] || 0) + p.scale * cMod;
@@ -3493,20 +3639,31 @@ function advancePhysiology(S, dtSec) {
     if (nonShockableArrest && p.id === 'epi' && p.route === '静推' && el <= p.dur) {
       arrestEpinephrine = Math.max(arrestEpinephrine, clamp(p.scale, 0, 1) * cMod);
     }
-    /* 阿片类：记录当前最大的效应浓度（用于呼吸抑制深度） */
-    if (activeAtStepEnd && sub?.cls === '阿片') {
-      opioidTone = Math.max(opioidTone, p.scale * Math.exp(-ke * (el - lag)));
+    /* 相邻剂量的残余暴露累加；起效前逐步建立呼吸抑制。 */
+    if (activeAtStepEnd && opioid) {
+      opioidTone += p.scale * bolusActivity(p, S.t) * opioidAvailable;
+      const activity = (opioidBoluses.get(p.id)?.activity || 0) + p.scale * cMod;
+      opioidBoluses.set(p.id, { activity, effects: p.eff });
     }
     recordAdverseExposure(adverseExposures, sub, p.scale * cMod);
-    for (const key in p.eff) {
-      if (key === 'coag' && temporaryCoagulation) continue;
+    if (p.id === 'warfarin') {
+      // 等待维生素 K 依赖的凝血因子周转，再累加口服后的抗凝作用。
+      const onset = p.onset || 120;
+      const effectStart = Math.max(0, previousElapsed - onset);
+      const effectMinutes = Math.max(0, Math.min(el, courseMinutes) - onset - effectStart);
+      newWarfarinLoss -= (p.eff?.coag ?? 0) * p.scale * bolusReleased(effectStart, effectMinutes, ke);
+      continue;
+    }
+    for (const key in effects) {
+      if (key === 'coag' && separateCoagulationEffect) continue;
       // 旧档中的利尿剂按实际尿量扣容量，甘露醇静滴的即时降颅压效应已经结算。
       if ((key === 'vol' && DIURETICS_WITH_LEGACY_VOLUME_EFFECT.has(p.id)) || (key === 'icp' && p.id === 'mannitol')) continue;
       if (MOD_KEYS.includes(key)) {
+        if (opioid) continue;
         /* Emax 饱和：E = Emax·D/(EC50+D)，取 EC50=3 使 D=1 时等于原有效应。
            替代线性放大——原来给 10 倍剂量就是 10 倍效应，10 mg 吗啡能把人打死。 */
         const sat = p.scale * 4 / (3 + p.scale);
-        let effect = p.eff[key] * sat * cMod;
+        let effect = effects[key] * sat * cMod;
         if (p.id === 'ketamine' && (key === 'hr' || key === 'svr')) {
           // 循环代偿耗竭时交感效应减弱，失去对血压的支撑。
           effect *= 1.5 * (S.compReserve ?? 1) - 0.5;
@@ -3520,16 +3677,27 @@ function advancePhysiology(S, dtSec) {
         /* 钠在 ECF 内 15–20 min 就完成分布：用更快的速率投递，
            否则 3% 高渗盐水要 2 小时才把血钠抬起来（与临床不符） */
         const keNa = Math.LN2 / 4;
-        applyDelta(S, 'na', p.eff[key] * p.scale * bolusReleased(releaseStart, releaseMinutes, keNa));
+        applyDelta(S, 'na', effects[key] * p.scale * bolusReleased(releaseStart, releaseMinutes, keNa));
       } else if (key === 'estrogen' || key === 'testosterone') {
         /* 外源激素：按平台浓度在 30 分钟内累积到设定强度，之后维持（不是一次性注入） */
-        applyDelta(S, key, p.eff[key] * p.scale * cMod * dtMin / 30);
+        applyDelta(S, key, effects[key] * p.scale * cMod * dtMin / 30);
       } else {
-        const delta = p.eff[key] * p.scale * released;
+        const delta = effects[key] * p.scale * released;
         if (key === 'coag' && p.id === 'clopidogrel') clopidogrelDelta += delta;
+        else if (key === 'k' && delta < 0 && effects.uo > 0) applyDelta(S, 'k', delta * renalDiureticCapacity(S));
         else applyDelta(S, key, delta);
       }
     }
+  }
+  // 华法林中毒病例已由病程推进本底负荷；其他病例在引擎中清除。
+  if (!S.tags?.includes('warfarinBleed') && (S.warfarinLoad > 0 || S.warfarinFactors > 0)) {
+    root.SUBSTANCES?.advanceWarfarin(S, dtMin);
+  }
+  addWarfarinExposure(S, newWarfarinLoss);
+  // Apply each opioid's saturation once to its combined exposure, independent of how orders were split.
+  for (const { activity, effects } of opioidBoluses.values()) {
+    const strength = activity * 4 / (3 + activity);
+    for (const key of MOD_KEYS) drugMod[key] += (effects[key] || 0) * strength;
   }
   // 奥美拉唑影响本步新活化的氯吡格雷，按两药实际暴露结算。
   if (clopidogrelDelta) {
@@ -3566,14 +3734,19 @@ function advancePhysiology(S, dtSec) {
     }
   } catch (err) {}
 
+  // 低钾会使心肌对地高辛更敏感，无论低钾来自利尿还是其他原因。
+  const digoxinExposure = clamp((concOf['地高辛'] || 0) + (S.digoxinLoad || 0), 0, 1);
+  const potassiumDeficit = clamp(3.5 - S.k, 0, 1);
+  drugMod.hr -= 8 * digoxinExposure * potassiumDeficit;
   for (const k of MOD_KEYS) S.mod[k] = (S.modBase[k] || 0) + (drugMod[k] || 0);
 
   /* 阿片呼吸抑制深度（0–1）：拮抗后迅速逆转，纳洛酮作用消退后重新出现
      —— 替代原来 "把 mod.rr / mod.gcs 直接钳到 -19 / -6" 的写法
      （那会让化学感受器照样把病人拉回来，而真实阿片中毒是"对 CO₂ 不再反应"） */
   if (S.opioidTox) {
-    const sinceExposure = Math.max(0, S.t - (S.lastOpioidAt >= 0 ? S.lastOpioidAt : 0));
-    const target = opioidAntagonized ? 0 : Math.exp(-Math.LN2 * sinceExposure / (45 * 60));
+    // The admission exposure clears on its own clock. Ward doses are tracked in PK.
+    const sinceAdmission = Math.max(0, S.t - (S.cas?.init?.t ?? 0));
+    const target = opioidAvailable * Math.exp(-Math.LN2 * sinceAdmission / (45 * 60));
     S.opioidDepress = lerp(S.opioidDepress == null ? 1 : S.opioidDepress, target, clamp(0.30 * dtMin, 0, 1));
   }
   S._opioidTone = opioidTone;
@@ -3721,7 +3894,8 @@ function advancePhysiology(S, dtSec) {
   const kClear = 0.062 * (gfrNow / 110);
   const dialClear = 0.20 * Math.max(0, S.k - 3.2) * (dialysisMinutes / dtMin);
   const crrtClear = crrtActive ? 0.14 * Math.max(0, S.k - 3.8) : 0;
-  const insShift = (insulinEffect + S.insulinLoad * 0.4) * 0.080 * Math.max(0, S.k - 3.6);
+  // 低钾时仍会受胰岛素影响，转移速率随可用细胞外钾下降。
+  const insShift = (insulinEffect + S.insulinLoad * 0.4) * 0.059 * Math.max(0, S.k - 1.2);
   const acidShift = (S.ph < 7.30 ? (7.30 - S.ph) * 0.06 : -(S.ph - 7.30) * 0.04);
   const kExcrete = kClear * clamp((S.k - 3.7) / 1.3, 0, 2.2);   // 低钾时肾小管重吸收↑，排钾趋近 0
   const dk = (S.kProd - kExcrete - dialClear - crrtClear - insShift) / S.ecfVd
@@ -3732,7 +3906,9 @@ function advancePhysiology(S, dtSec) {
   const insEff = insulinEffect + (S.insulinLoad || 0) + (S.insulinBase || 0) * 0.30;
   /* 基础（胰岛素非依赖）摄取：脑组织每天约耗糖 120 g，折合约 0.10 mmol/min */
   const basalUptake = 0.10;
-  const uptake = basalUptake + 0.0248 * S.glu * insEff * (1 + Math.max(0, S.glu - 10) * 0.085);
+  const glucoseSensitivity = 0.0248 * (1 + Math.max(0, S.glu - 10) * 0.085);
+  // 静脉胰岛素在正常血糖时也提高组织摄取，速率随底物减少而下降。
+  const uptake = basalUptake + S.glu * (glucoseSensitivity * insEff + 0.64 * insulinEffect / (S.glu + 2));
   const gprBase = S.glucoseIn || (S.tags.includes('dka') ? 0.32 : 0.14);
   /* 低血糖时升糖受"胰岛素过多"压制（替代原来模块里硬把 glu 封顶在 2.8） */
   const gpr = S.glu < 3.6
@@ -3786,8 +3962,7 @@ function advancePhysiology(S, dtSec) {
   const fatigueF = 1 - 0.55 * S.fatigue;
   /* 阿片抑制的是"化学感受器对 CO₂/缺氧的反应"，不是简单平移 RR
      —— 替代原来 mod.rr = -19 的钳制 */
-  /* 阿片让化学感受器不再对 CO₂ 反应：用真实血药浓度驱动（_opioidTone 之前空转）
-     tone≈2（10 mg）→ depress 0.5 可救；tone≈4.35（30 mg）→ depress 1，呼吸停止 */
+  /* 阿片相关呼吸驱动从入院病程与归一化给药暴露估算。 */
   const depress = clamp(Math.max(S.opioidTox ? (S.opioidDepress || 0) : 0, (S._opioidTone || 0) / 4), 0, 1);
   const thyroidDrive = 1 - 0.65 * thyroidDepression;
   const chemo = (clamp((7.40 - S.ph) * 55, 0, 18) + clamp((S.paco2 - 42) * 0.5, 0, 10))
@@ -3886,7 +4061,11 @@ function advancePhysiology(S, dtSec) {
   const focalBleed = S.bleedStopped ? 0 : Math.max(0, (S.bleedRate || 0) - varicealBleedRate);
   const diffuseBleed = S.visibleDIC ? 0.007 * S.dicBurden : 0;
   const clotting = focalBleed || diffuseBleed || afe ? coagulation(S) * (1 - 0.045 * coolingDepth) : 1;
-  const obstetricLoss = afe ? advanceAfeBleeding(S, dtMin, clotting) : 0;
+  const traumaRate = Math.min(focalBleed,
+    TRAUMATIC_BLEEDING_SITES.reduce((rate, site) => rate + (S.bleedingSites[site] || 0), 0));
+  // 分别按受伤和分娩时间筛选早期给药，再计算仍在效期内的止血收益。
+  const traumaReduction = traumaRate ? tranexamicBleedingReduction(S, traumaOnset(S)) : 0;
+  const obstetricLoss = afe ? advanceAfeBleeding(S, dtMin, clotting, tranexamicBleedingReduction(S, S.deliveryAt ?? 0)) : 0;
   if (focalBleed || diffuseBleed || obstetricLoss || varicealBleedRate) {
     /* 失血丢的是"全血"：红细胞质量与容量同比例下降 → Hb 不立刻掉，补液后才稀释
        （替代原来 S.hb -= bleedRate*22*dtMin 的即时贫血） */
@@ -3894,7 +4073,8 @@ function advancePhysiology(S, dtSec) {
     // 抑酸只给上消化道出血有限的血凝块保护，保留内镜止血指征。
     const acidSuppression = clamp((concOf['泮托拉唑'] || 0) + (concOf['奥美拉唑'] || 0) + (S.eff.ppi || 0), 0, 1);
     const upperGiRate = Math.min(S.bleedingSites?.bleed || 0, S.bleedRate);
-    const effectiveRate = focalBleed + diffuseBleed - 0.2 * Math.min(focalBleed, upperGiRate || 0) * acidSuppression;
+    const effectiveRate = focalBleed + diffuseBleed - traumaRate * traumaReduction -
+      0.2 * Math.min(focalBleed, upperGiRate || 0) * acidSuppression;
     // 曲张静脉的流量已按门静脉压力计算，单独并入全血损失。
     const lost = obstetricLoss + effectiveRate * pressF * dtMin / clamp(clotting, 0.15, 2.5) + varicealBleedRate * dtMin;  // L
     const conc = S.rbcMass / Math.max(0.5, S.vol);        // g/L
@@ -4293,7 +4473,7 @@ function deathUnderlyingCause(S, mechanism) {
     return null;
   }
   if (mechanism === 'arrest') {
-    if (S.k > 7.4 && S.t >= S.caProtectUntil) return '重度高钾血症';
+    if (S.k > hyperkalemicRhythmThreshold(S)) return '重度高钾血症';
     if (S.k < 2.6) return '重度低钾血症';
     if (S.temp < 30) return '重度低体温';
     if (S.tca > 0.45) return '三环类抗抑郁药过量';
@@ -4593,7 +4773,7 @@ function evaluateNonShockableArrest(S, dtMin, nativeSv, epinephrine) {
   const prior = S.asystoleInsult ?? Math.max(0, (S.t - (S.asystoleAt ?? S.arrestStartedAt)) / 60 - dtMin);
   S.asystoleInsult = deficit > 0 ? prior + dtMin * deficit * (supported ? 0.25 : 1)
     : prior * Math.exp(-ARREST_MYOCARDIAL_RECOVERY_RATE * dtMin);
-  const potassiumStable = S.k >= 2.6 && (S.k <= 7.4 || S.t < S.caProtectUntil);
+  const potassiumStable = S.k >= 2.6 && S.k <= hyperkalemicRhythmThreshold(S);
   const reversibleFactorsControlled = potassiumStable && nativeSv >= ARREST_RECOVERY_STROKE_VOLUME && S.sao2 >= 0.85
       && S.ph >= 6.9 && S.temp >= 32 && (S.tensionPTX || 0) <= 0.20
       && (S.tamponade || 0) <= 0.25 && (S.tca || 0) <= 0.45;
@@ -4800,8 +4980,9 @@ function evaluateRhythm(S, dtMin) {
   if (hasPulse(S)) {
     let riskPerMinute = ADVANCED.temperatureDevice(S) === 'aorticBypass' ? 0 : 0.1 * Math.max(0, 30 - S.temp);
     if (S.k > 7.4) {
-      if (S.t < S.caProtectUntil) note(S, 'ca-protect', '钙剂保护中：血钾 ' + r1(S.k) + '，暂未发生恶性心律失常');
-      else riskPerMinute += (S.k - 7.35) * 2.2 * (1 + (S.qrsWide || 0) * 2);
+      const threshold = hyperkalemicRhythmThreshold(S);
+      if (S.k <= threshold) note(S, 'ca-protect', '钙剂保护中：血钾 ' + r1(S.k) + '，暂未发生恶性心律失常');
+      else riskPerMinute += (S.k - threshold + 0.05) * 2.2 * (1 + (S.qrsWide || 0) * 2);
     }
     // 持续冠脉闭塞使缺血风险随梗死负荷变化，直到恢复血流。
     if (!S.reperfused && S.stemi > 0.6) riskPerMinute += (S.stemi - 0.6) * 0.32;

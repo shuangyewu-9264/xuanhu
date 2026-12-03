@@ -2284,16 +2284,20 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
       G.step(s, 1, E);
       urine += s.uo / 60;
     }
-    return { water: s.lungWater, urine };
+    return { water: s.lungWater, urine, potassium: s.k };
   }
   const benefit = tags => {
     const control = diureticResponse(tags, 0), treated = diureticResponse(tags, 40);
-    return { water: control.water - treated.water, urine: treated.urine - control.urine };
+    return { water: control.water - treated.water, urine: treated.urine - control.urine,
+      potassium: control.potassium - treated.potassium };
   };
   const normal = benefit(['edema']), renal = benefit(['edema', 'aki']);
   check('少尿时利尿剂的排尿增量与降肺水效应均减弱',
     renal.urine > 0 && renal.urine < normal.urine / 4 && renal.water > 0 && renal.water < normal.water / 4,
     `肺水差值 ${normal.water.toFixed(2)} / ${renal.water.toFixed(2)}`);
+  check('同剂量呋塞米的降钾幅度在严重少尿性肾损伤时减弱',
+    normal.potassium > 0.2 && renal.potassium > 0 && renal.potassium < normal.potassium / 4,
+    `相对未给药对照，血钾降低 ${normal.potassium.toFixed(3)} / ${renal.potassium.toFixed(3)} mmol/L`);
 }
 
 {

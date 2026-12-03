@@ -97,6 +97,34 @@ const ok = (name, cond, detail) => { if (cond) { pass++; } else { fail++; consol
   ok('同时给药 → 记一条相互作用', n === 1, `记录 ${n} 条`);
 }
 
+/* 呋塞米本身可以降低血钾，地高辛的额外传导抑制取决于实际低钾。 */
+{
+  function expose(k, digoxin, furosemide) {
+    const S = E.create({ id: 'digoxin-potassium', seed: 101, init: { ...CASEGEN.BASE, k, kProd: 0 } });
+    if (digoxin) E.give(S, 'digoxin', 0.25);
+    if (furosemide) E.give(S, 'furosemide', 20);
+    for (let i = 0; i < 30; i++) E.tick(S, 60);
+    return S;
+  }
+  for (const k of [2.8, 4.5, 5.7]) {
+    const untreated = expose(k, false, false);
+    const digoxin = expose(k, true, false);
+    const diuretic = expose(k, false, true);
+    const both = expose(k, true, true);
+    ok(`入院 K ${k}：联用后没有额外失钾`, Math.abs(both.k - diuretic.k) < 0.01);
+    ok(`入院 K ${k}：保留地高辛原有减慢心率作用`, digoxin.mod.hr < untreated.mod.hr);
+    if (k >= 3.5) {
+      ok(`入院 K ${k}：没有低钾时没有额外传导抑制`, both.k >= 3.5 && both.mod.hr === digoxin.mod.hr);
+    } else {
+      ok('同样低钾，不用呋塞米也会增强地高辛作用', digoxin.mod.hr < expose(4.5, true, false).mod.hr - 1);
+      ok('利尿使已低血钾进一步下降时，地高辛的作用进一步增强', both.mod.hr < digoxin.mod.hr);
+      both.k = 4.5;
+      E.tick(both, 60);
+      ok('血钾纠正后额外传导抑制消退，地高辛仍在效', both.mod.hr < 0 && both.mod.hr > digoxin.mod.hr);
+    }
+  }
+}
+
 // 普通规则逐对核对两种开单顺序、连续暴露去重与疗程结束后再次开单。
 for (const { a, b, note, acetaminophenCourse } of globalThis.SUBSTANCES.INTERACTIONS) {
   if (acetaminophenCourse) continue;
