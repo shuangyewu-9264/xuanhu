@@ -13,7 +13,7 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 19;
+const VERSION = 20;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const SPECIALIST_CASES_VERSION = 9;
@@ -27,6 +27,7 @@ const PEDIATRIC_ADMISSIONS_VERSION = 17;
 const GRADED_CASES_VERSION = 18;
 const RECENT_ALCOHOL_EXPOSURE_VERSION = 19;
 const ORAL_POISON_EVIDENCE_VERSION = 19;
+const N7_COMBINATIONS_VERSION = 20;
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
@@ -1411,8 +1412,9 @@ const adrenalInfectionCompanions = new Set(['pyelonephritis', 'communityPneumoni
 const respiratoryInfectionIds = new Set(['communityPneumonia', 'influenza']);
 const obstructiveInfectionCompanions = new Set(['asthma', 'hypogly']);
 
-function fitsGradedEpisode(module, selected, specialistAdmission = false) {
-  if (!fitsEpisode(module, selected, specialistAdmission)) return false;
+function fitsGradedEpisode(module, selected, specialistAdmission = false, n7Combinations = false) {
+  const fallHeadInjury = n7Combinations && module.id === 'tbi' && selected.length === 1 && selected[0].id === 'fallTrauma';
+  if (!fitsEpisode(module, selected, specialistAdmission || fallHeadInjury)) return false;
   return selected.every(other => {
     if (module.id === 'adrenalCrisis') return adrenalInfectionCompanions.has(other.id);
     if (other.id === 'adrenalCrisis') return adrenalInfectionCompanions.has(module.id);
@@ -1444,24 +1446,26 @@ const singleCompanionOnly = new Set([
 ]);
 const avoidBronchospasm = new Set(['aorticDissection', 'aorticDissectionB', 'thyroid', 'avnrt']);
 
-function specialistAdmission(main, requested, seed, companionLimit = 2) {
+function specialistAdmission(main, requested, seed, companionLimit = 2, requireCompanion = false) {
   const draw = mulberry32(seed ^ 0x53d27ac1);
   const urgent = singleCompanionOnly.has(main.id) || main.init.avnrtUnstable ||
     (EMERGENCY_CASES.rescueCase(main.id) && !main.init.standardRescueCare);
-  const max = Math.min(companionLimit, main.init.rhythm === 'pulseless_vt' ? 0 : urgent ? 1 : 2);
+  const pulseless = main.init.rhythm === 'pulseless_vt';
+  const max = Math.min(companionLimit, pulseless ? Number(requireCompanion) : urgent ? 1 : 2);
   const roll = draw();
-  const count = requested ? requested.length : Math.min(max, roll < 0.40 ? 0 : roll < 0.85 ? 1 : 2);
+  const count = requested ? requested.length : Math.min(max, roll < 0.40 && !requireCompanion ? 0 : roll < 0.85 ? 1 : 2);
   if (count > max) throw new RangeError('该专科表现的伴病数量超过上限');
   const selected = [main];
   for (let i = 0; i < count; i++) {
     const demographics = demographicsFor(selected);
     const candidates = MODULES.filter(m => Object.hasOwn(companionPresentations, m.id)
+      && !(pulseless && m.id !== 'hypogly')
       && !(m.id === 'asthma' && avoidBronchospasm.has(main.id))
       && (main.id !== 'obstructivePyelonephritis' || obstructiveInfectionCompanions.has(m.id))
       && fitsDemographics(m, demographics) && fitsEpisode(m, selected, true));
     const next = requested ? candidates.find(m => m.id === requested[i]) : candidates[Math.floor(draw() * candidates.length)];
     if (!next) {
-      if (requested) throw new RangeError('指定病理模块的入院病情冲突');
+      if (requested || requireCompanion) throw new RangeError('指定病理模块的入院病情冲突');
       break;
     }
     selected.push({ ...next, ...companionPresentations[next.id], drivers: {} });
@@ -1510,14 +1514,20 @@ function pickWeighted(rnd, arr, n, genVersion, redraw) {
   return out;
 }
 
-function pickGraded(rnd, pool, n, genVersion, redraw, soloCases) {
+function pickGraded(rnd, pool, n, genVersion, redraw, soloCases, n7Combinations, hypercalcemicRoll) {
+  const companionsFor = (selected, slot) => {
+    const demographics = demographicsFor(selected);
+    const lead = selected[0].id;
+    return pool.filter(module =>
+      !standalone(module) && !soloCases.has(module.id) && minimumDifficulty(module, genVersion) === 1 &&
+      (slot < 2 || caseTier(module) === 1) && fitsDemographics(module, demographics) &&
+      (!n7Combinations || lead !== 'fallTrauma' || module.id === 'tbi') &&
+      (!n7Combinations || !hypercalcemicRoll || lead !== 'pancreatitis' || module.id === 'aki') &&
+      fitsGradedEpisode(module, selected, false, n7Combinations));
+  };
   const selected = [];
   for (let i = 0; i < n; i++) {
-    const demographics = demographicsFor(selected);
-    const candidates = selected.length ? pool.filter(module =>
-      !standalone(module) && !soloCases.has(module.id) && minimumDifficulty(module, genVersion) === 1 &&
-      (i < 2 || caseTier(module) === 1) && fitsDemographics(module, demographics) &&
-      fitsGradedEpisode(module, selected)) : pool;
+    const candidates = selected.length ? companionsFor(selected, i) : pool;
     if (!candidates.length) break;
     let next = candidates[weightedIndex(rnd, candidates, genVersion, selected)];
     const keep = reducedCaseFrequency[next.id];
@@ -1525,8 +1535,16 @@ function pickGraded(rnd, pool, n, genVersion, redraw, soloCases) {
       const alternatives = candidates.filter(module => module !== next);
       if (alternatives.length) next = alternatives[weightedIndex(redraw, alternatives, genVersion, selected)];
     }
+    if (n7Combinations && i === 0) {
+      const canStart = module => minimumDifficulty(module, genVersion) > 1 || companionsFor([module], 1).length > 0;
+      if (!canStart(next)) {
+        const alternatives = candidates.filter(canStart);
+        if (!alternatives.length) throw new RangeError('没有符合当前病例背景的病理组合');
+        next = alternatives[weightedIndex(rnd, alternatives, genVersion, selected)];
+      }
+    }
     selected.push(next);
-    if (standalone(next) || soloCases.has(next.id) || minimumDifficulty(next, genVersion) > 1 ||
+    if ((!n7Combinations && (standalone(next) || soloCases.has(next.id))) || minimumDifficulty(next, genVersion) > 1 ||
         (selected.length >= 2 && selected.some(module => caseTier(module) === 2))) break;
   }
   return selected;
@@ -1634,7 +1652,7 @@ function makeAdmission(modules, patient, additionalHistory, diabetesType, gastri
   const unclearThyroid = ids.has('thyroid') && ids.has('myxedema');
   const mixedIngestion = ids.has('apap') && ids.has('tca');
   const history = [];
-  if (trauma.length) {
+  if (trauma.length && !ids.has('fallTrauma')) {
     const text = ids.has('burn') ? '火灾现场同时发生外伤。'
       : trauma.length === 1 ? traumaScene[trauma[0].id] : '发生道路交通事故，身体多处受伤。';
     const minutesBefore = ids.has('tamponade') && !ids.has('tbi') && !ids.has('burn') ? 40 : null;
@@ -1817,6 +1835,15 @@ function pediatricPresentation(module, age) {
   return module;
 }
 
+function pediatricRespiratoryInfection(module, mainId) {
+  const { infection, temp, wbc, pulmonaryInfiltrate } = module.init;
+  const init = { infection, temp, wbc };
+  if (pulmonaryInfiltrate) init.pulmonaryInfiltrate = pulmonaryInfiltrate;
+  const history = [...module.history];
+  if (mainId === 'hypogly') history.push([360, '家属转述', '孩子发热后吃得比平时少，餐时胰岛素仍按平时用量注射。', 'medications']);
+  return { ...module, ageRange: [6, 18], init, history };
+}
+
 function generateCase(difficulty, seed, only, genVersion) {
   const legacy = genVersion === 1;
   const unified = genVersion >= 3;
@@ -1826,12 +1853,16 @@ function generateCase(difficulty, seed, only, genVersion) {
   const actualSeed = seed == null ? (Date.now() & 0x7fffffff) : seed;
   const rnd = mulberry32(actualSeed);
   const graded = genVersion >= GRADED_CASES_VERSION;
+  const n7Combinations = genVersion >= N7_COMBINATIONS_VERSION && intakeDifficulty === 7 && !only?.length;
+  if (n7Combinations && only?.length === 0) only = undefined;
   const hypercalcemicRoll = graded && intakeDifficulty >= 5 && mulberry32(actualSeed ^ 0x64340b21)() < 0.18;
-  // 儿科保留 17 版的接诊种子、病种、个体条件与临床表现。
+  // 保留原来的儿科抽签、患者与主病，旧版会诊码继续重建单病。
+  let previousChild;
   if (graded && intakeDifficulty === 7 && !only?.length && mulberry32(actualSeed ^ 0x2819f692)() < 0.15) {
     const previous = generateCase(intakeDifficulty, actualSeed, null, PEDIATRIC_ADMISSIONS_VERSION);
     if (previous.pediatricAdmission) {
-      return { ...previous, genVersion, tier: caseTier({ id:previous.cases[0] }), init:{ ...previous.init, genVersion } };
+      if (!n7Combinations) return { ...previous, genVersion, tier: caseTier({ id:previous.cases[0] }), init:{ ...previous.init, genVersion } };
+      previousChild = previous;
     }
   }
 
@@ -1855,9 +1886,14 @@ function generateCase(difficulty, seed, only, genVersion) {
   // Draw the child's identity ahead of disease selection, while reserving existing specialist admissions.
   const childCandidate = !graded && genVersion >= PEDIATRIC_ADMISSIONS_VERSION && intakeDifficulty === 7 && !only?.length &&
     specialistRoll >= 0.115 && !varicealRoll && pediatricDraw() < 0.15 ? pediatricPatient(pediatricDraw) : null;
-  let child = null;
+  let child = previousChild?.patient ?? null;
   let primary;
-  if (graded && only?.length) {
+  if (previousChild) {
+    const main = eligible.find(m => m.id === previousChild.cases[0]);
+    const infectionId = mulberry32(actualSeed ^ 0x173fc682)() < 0.6 ? 'influenza' : 'communityPneumonia';
+    const infection = eligible.find(m => m.id === infectionId);
+    primary = [pediatricPresentation(main, child.age), pediatricRespiratoryInfection(infection, main.id)];
+  } else if (graded && only?.length) {
     primary = requestedGradedCases(only, eligible, intakeDifficulty, nMods);
   } else if (only?.length) {
     if (genVersion >= SPECIALIST_CASES_VERSION && intakeDifficulty < maxDifficulty &&
@@ -1885,8 +1921,8 @@ function generateCase(difficulty, seed, only, genVersion) {
       !specialistCases.includes(module) && minimumDifficulty(module, genVersion) <= intakeDifficulty);
     const soloCases = new Set();
     if (hypercalcemicRoll) soloCases.add('pancreatitis');
-    if (mulberry32(actualSeed ^ 0x18d77a6c)() < 0.45) soloCases.add('adrenalCrisis');
-    primary = pickGraded(rnd, pool, nMods, genVersion, redraw, soloCases);
+    if (!n7Combinations && mulberry32(actualSeed ^ 0x18d77a6c)() < 0.45) soloCases.add('adrenalCrisis');
+    primary = pickGraded(rnd, pool, nMods, genVersion, redraw, soloCases, n7Combinations, hypercalcemicRoll);
   } else {
     const pool = eligible.filter(m => m !== amnioticFluidEmbolism && m !== varicealBleeding && !specialistCases.includes(m)
       && intakeDifficulty >= (m.minDifficulty ?? 1));
@@ -1928,7 +1964,7 @@ function generateCase(difficulty, seed, only, genVersion) {
   if (genVersion >= 6 && !only && primary.length === 1 && EMERGENCY_CASES.rescueCase(primary[0].id) && rnd() < 0.78) {
     primary[0] = EMERGENCY_CASES.standardCareVariant(primary[0]) || primary[0];
   }
-  if (fusion) primary = specialistAdmission(primary[0], requestedCompanions, actualSeed, graded ? 1 : 2);
+  if (fusion) primary = specialistAdmission(primary[0], requestedCompanions, actualSeed, graded ? 1 : 2, n7Combinations);
 
   if (!primary.length) throw new RangeError('缺少有效的病理模块');
   const postpartumAdmission = primary[0] === amnioticFluidEmbolism;
@@ -1937,13 +1973,19 @@ function generateCase(difficulty, seed, only, genVersion) {
     const gastricFundal = mulberry32(actualSeed ^ 0x2be7f8a3)() < 0.5;
     primary[0] = VARICEAL_BLEEDING.presentation(varicealBleeding, gastricFundal);
   }
-  const demographics = demographicsFor(primary);
+  const demographics = child ? { sexReq: child.sex, ageLo: child.age, ageHi: child.age } : demographicsFor(primary);
   if (!legacy && !primary.every(m => fitsDemographics(m, demographics))) {
     throw new RangeError('指定病理模块的性别或年龄要求冲突');
   }
-  const compatible = graded ? fitsGradedEpisode : fitsEpisode;
-  if (unified && !primary.every((m, index) => compatible(m, primary.slice(0, index), fusion))) {
+  const compatible = previousChild ? fitsEpisode : graded ? fitsGradedEpisode : fitsEpisode;
+  if (unified && !primary.every((m, index) => compatible(m, primary.slice(0, index), fusion, n7Combinations))) {
     throw new RangeError('指定病理模块的入院病情冲突');
+  }
+  if (n7Combinations && primary[0].id === 'fallTrauma') {
+    primary[1] = {
+      ...primary[1], init: { gcs: 12, hematoma: 0.55, icp: 0.58 }, drivers: {},
+      history: [[15, '院前交接', '坠落时撞到左颞部，转运途中逐渐嗜睡，出现呕吐。']],
+    };
   }
   const heatstrokeIndex = primary.findIndex(m => m.id === 'heatstroke');
   const phasedHeatstroke = genVersion >= HEATSTROKE_COURSE_VERSION && heatstrokeIndex >= 0;
@@ -1951,8 +1993,16 @@ function generateCase(difficulty, seed, only, genVersion) {
   const pancreatitisIndex = primary.findIndex(m => m.id === 'pancreatitis');
   if (pancreatitisIndex >= 0) {
     const pancreatitis = primary[pancreatitisIndex];
-    if (hypercalcemicRoll && primary.length === 1) {
+    if (hypercalcemicRoll && (n7Combinations ? pancreatitisIndex === 0 : primary.length === 1)) {
       primary[pancreatitisIndex] = ENDOCRINE_EMERGENCIES.hypercalcemiaPresentation(pancreatitis);
+      if (n7Combinations) {
+        primary[1] = {
+          ...primary[1], name: '容量不足相关急性肾损伤', comorbidities: [],
+          init: { cr: 175, bun: 13, uo: 0.28, renalFactor: 0.61 }, drivers: {},
+          history: [[120, '病史回顾', '反复呕吐、喝不下水，近几小时尿量比平时明显减少。']],
+          goal: ['补液后复评自身尿量与肌酐趋势'], measures: { cr: 180 },
+        };
+      }
     } else if (genVersion >= BILIARY_PANCREATITIS_VERSION && intakeDifficulty === 7) {
       primary[pancreatitisIndex] = biliaryPancreatitisPresentation(pancreatitis, actualSeed);
     }
@@ -2096,7 +2146,7 @@ function generateCase(difficulty, seed, only, genVersion) {
   const gastricIngestions = genVersion >= GASTRIC_INGESTION_VERSION ? gastricIngestionsFor(cases, actualSeed) : [];
   if (gastricIngestions.length) init.gastricIngestions = gastricIngestions;
   const admission = makeAdmission(primary, patient, additionalHistory, diabetesType, gastricIngestions, genVersion);
-  if (graded && !child) {
+  if (graded) {
     const risk = MICROBIOLOGY?.resistanceHistory?.({
       caseId:'gen', tags, afTrigger:init.afTrigger, seed:actualSeed, difficulty:intakeDifficulty, age, genVersion,
     });

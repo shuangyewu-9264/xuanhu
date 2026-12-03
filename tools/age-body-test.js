@@ -179,4 +179,64 @@ assert.equal(T.bodyCategory(patient(19, 70, 180)), 'normal');
   assert.match(detect(pressure).severe_hypotension.brief, /74 mmHg/);
 }
 
-console.log('儿童生长参照、体征、通气与循环体积、老年衰弱和极端体型回归通过');
+{
+  function encounter(id, identity = six, genVersion = 20) {
+    return E.create({ id, genVersion, pediatricAdmission: true, seed: 1, init: { ...G.BASE, infection: 0.60 } }, identity);
+  }
+
+  // 剂量卡也显示在没有感染的儿科入院病例中，避免从剂量推断伴病。
+  for (const [weight, dose] of [[15, 30], [15.1, 45], [23, 45], [23.1, 60], [40, 60], [40.1, 75]]) {
+    const child = encounter('age-body-test', { ...six, weight });
+    const guide = E.medicationDoseGuide(child, 'oseltamivir', '口服');
+    assert.equal(guide.referenceDose, dose);
+    assert.equal(guide.maxDose, dose);
+    assert.equal(guide.unit, 'mg');
+  }
+
+  const oldest = encounter('influenza', { ...six, age: 18, weight: 65 });
+  assert.equal(E.medicationDoseGuide(oldest, 'oseltamivir').referenceDose, 75);
+  oldest.vent = true;
+  assert.match(E.orderMedication(oldest, 'oseltamivir', 75, '口服').reason, /无法安全口服/);
+
+  const flu = encounter('influenza');
+  assert.equal(E.medicationDoseGuide(flu, 'oseltamivir').referenceDose, 45);
+  flu.gcs = 12;
+  assert.match(E.orderMedication(flu, 'oseltamivir', 45, '口服').reason, /无法安全口服/);
+  flu.gcs = 15;
+  flu.vent = true;
+  assert.equal(E.give(flu, 'oseltamivir', 45, '口服'), null);
+  flu.vent = false;
+  assert.equal(E.give(flu, 'oseltamivir', 75, '口服'), null);
+  delete flu.patient.weight;
+  assert.match(E.medicationDoseGuide(flu, 'oseltamivir').unavailableReason, /确认患儿体重/);
+
+  const pneumonia = encounter('communityPneumonia');
+  const ceftriaxone = E.medicationDoseGuide(pneumonia, 'ceftriaxone');
+  assert.equal(ceftriaxone.referenceDose, 1.05);
+  assert.equal(ceftriaxone.route, '静滴');
+  assert.equal(ceftriaxone.perKg, 0.05);
+  assert.equal(ceftriaxone.unit, 'g');
+  assert.equal(ceftriaxone.protocolMaxDose, 2);
+  assert.equal(E.give(pneumonia, 'ceftriaxone', 2, '静滴'), null);
+  assert.equal(E.medicationDoseGuide(encounter('communityPneumonia', adolescent), 'ceftriaxone').referenceDose, 2);
+  assert.equal(E.medicationDoseGuide(pneumonia, 'ceftriaxone', '肌注').pediatricAdapted, false);
+  for (const [identity, version] of [[adult, 20], [six, 19]]) {
+    const previous = encounter('communityPneumonia', identity, version);
+    assert.equal(E.medicationDoseGuide(previous, 'ceftriaxone').referenceDose, 2);
+    assert.equal(E.medicationDoseGuide(previous, 'oseltamivir').referenceDose, 75);
+  }
+
+  for (const [infection, drug] of [['influenza', 'oseltamivir'], ['communityPneumonia', 'ceftriaxone']]) {
+    const untreated = encounter(infection);
+    const undertreated = encounter(infection);
+    const treated = encounter(infection);
+    const guide = E.medicationDoseGuide(treated, drug);
+    assert.equal(E.give(treated, drug), guide.referenceDose);
+    assert.equal(E.give(undertreated, drug, guide.referenceDose / 2), guide.referenceDose / 2);
+    for (const S of [untreated, undertreated, treated]) advance(S, 90);
+    assert.ok(treated.infection < 0.25, `${infection} 的儿童常规剂量降低感染负荷`);
+    assert.ok(treated.infection + 0.10 < undertreated.infection && undertreated.infection < untreated.infection);
+  }
+}
+
+console.log('儿童生长参照、体征、通气、循环体积、抗感染给药及成人体型回归通过');

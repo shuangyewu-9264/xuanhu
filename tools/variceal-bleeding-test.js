@@ -77,7 +77,7 @@ function seedsBySubtype(difficulty, only) {
     const cas = G.generate(difficulty, seed, only);
     if (cas.cases[0] !== condition) continue;
     if (difficulty <= 2 || only) assert.deepEqual(cas.cases, [condition]);
-    if (cas.cases.length !== 1) continue;
+    if (difficulty < 7 && cas.cases.length !== 1) continue;
     const subtype = E.create(cas).varicealBleed.subtype;
     if (!seeds.has(subtype)) seeds.set(subtype, seed);
   }
@@ -144,7 +144,7 @@ const mixed = new Map();
 for (let seed = 0; seed < 2048; seed++) {
   const cas = G.generate(7, seed);
   const [primary, companion] = cas.cases;
-  if (primary !== condition || !companion) continue;
+  if (primary !== condition) continue;
   assert.equal(cas.cases.length, 2, `N7 种子 ${seed} 只叠加一种伴病`);
   assert.ok(Object.hasOwn(companions, companion), `N7 种子 ${seed} 的伴病须兼容`);
   const key = `${cas.init.varicealBleed.subtype}:${companion}`;

@@ -20,7 +20,7 @@ const A = require('../prototype/achievements.js');
 const share = require('../prototype/share.js');
 const emergency = require('../prototype/emergency-cases.js');
 const { drive: manageArrhythmia } = require('./cardiac-emergencies-test.js');
-const { varicealCare, infectiousEmergency } = require('./n7-rescue-test.js');
+const { varicealCare, infectiousEmergency, rescue } = require('./n7-rescue-test.js');
 require('../prototype/diagnosis.js');
 
 const DT = 10;              // 每步 10 秒
@@ -831,6 +831,64 @@ function checkCombinedDischarge() {
   runCare(restored, treated.t + 3600);
 }
 
+function checkN7AdultCombinations() {
+  const finish = (S, care) => {
+    while (S.running && S.t < 6 * 3600 && !E.dischargeCheck(S).ok) {
+      care(S);
+      step(S);
+    }
+    assert.equal(E.dischargeCheck(S).ok, true, E.dischargeCheck(S).reasons.join('；'));
+  };
+  const since = (S, id) => S.t - (S.given.findLast(order => order.id === id)?.t ?? -Infinity);
+
+  const arrest = G.generate(7, 67);
+  const earlierArrest = G.generateVersion(7, 67, 19);
+  assert.deepEqual(earlierArrest.cases, ['monomorphicVt']);
+  assert.deepEqual(arrest.cases, ['monomorphicVt', 'hypogly']);
+  assert.deepEqual(G.generate(7, 67, []).init, arrest.init);
+  assert.deepEqual(G.generate(7, 67, ['monomorphicVt']).cases, earlierArrest.cases);
+  assert.equal(arrest.tier, 2);
+  assert.equal(arrest.init.rhythm, 'pulseless_vt');
+  assert.equal(arrest.init.sv, 0);
+  assert.equal(arrest.init.glu, 3);
+  const treatedArrest = rescue(arrest);
+  assert.equal(treatedArrest.outcome?.status, 'normal', treatedArrest.assessment.reasons.join('；'));
+
+  const adrenal = G.generate(7, 43);
+  assert.deepEqual(adrenal.cases, ['adrenalCrisis', 'communityPneumonia']);
+  const infected = E.create(adrenal, adrenal.patient);
+  finish(infected, S => {
+    TREAT.adrenalCrisis(S);
+    TREAT.communityPneumonia(S);
+  });
+
+  const pancreatic = G.generate(7, 76);
+  assert.deepEqual(pancreatic.cases, ['pancreatitis', 'aki']);
+  assert.ok(pancreatic.init.hypercalcemicPancreatitis);
+  const renal = E.create(pancreatic, pancreatic.patient);
+  assert.ok(renal.ca > 1.8 && renal.cr > 145);
+  assert.equal(E.give(renal, 'zoledronicAcid', 4, '静滴'), 4);
+  finish(renal, S => {
+    if (S.ca > 1.6 && since(S, 'calcitonin') >= 12 * 60) E.give(S, 'calcitonin', 4, '肌注');
+    if (S.vol / (S.bodyPhysiology?.volume ?? 1) < 4.65 && since(S, 'nacl') >= 5 * 60) {
+      E.give(S, 'nacl', 1000, '静滴');
+    }
+  });
+  assert.ok(renal.ca <= 1.45 && renal.cr < pancreatic.init.cr);
+
+  const fall = G.generate(7, 81);
+  assert.deepEqual(fall.cases, ['fallTrauma', 'tbi']);
+  assert.match(fall.admission.history.find(entry => entry.moduleId === 'tbi').text, /坠落时撞到左颞部/);
+  assert.doesNotMatch(JSON.stringify(fall.admission.history), /骑车/);
+  const injured = E.create(fall, fall.patient);
+  finish(injured, S => {
+    TREAT.fallTrauma(S);
+    TREAT.tbi(S);
+    if (S.hb < 90 && since(S, 'prbc') >= 20 * 60) E.give(S, 'prbc');
+  });
+  assert.ok(injured.chestTubePlaced && injured.cranied && injured.fallTraumaHemostasisAt != null);
+}
+
 function checkBiliaryPancreatitis() {
   const ultrasound = 'biliary_us';
   const ercp = E.ACTIONS.ercp;
@@ -982,6 +1040,7 @@ if (require.main === module) {
   checkStandardRescueCare();
   checkHeatstrokeCourseAndFrequency();
   checkCombinedDischarge();
+  checkN7AdultCombinations();
   checkBiliaryPancreatitis();
   for (const sub of substances.ALL) {
     const exposure = sub.cls === '病毒' || sub.cls === '细菌';

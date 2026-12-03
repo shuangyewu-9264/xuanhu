@@ -409,6 +409,17 @@ const INTERACTIONS = [
 /* ---------- 多途径：同一种药合并成一条，给药时再选途径 ---------- */
 const PEDIATRIC_ARREST_EPINEPHRINE = { indication: 'arrest', perKg: 0.01, maxDose: 1 };
 const PEDIATRIC_ASTHMA_DEXAMETHASONE = { indication: 'asthmaSteroid', perKg: 0.6, maxDose: 16 };
+const PEDIATRIC_INFECTION_ADMISSION_VERSION = 20;
+// CDC 流感治疗剂量表 https://www.cdc.gov/flu/hcp/antivirals/summary-clinicians.html
+const PEDIATRIC_INFLUENZA_OSELTAMIVIR = {
+  indication: 'influenza', admissionVersion: PEDIATRIC_INFECTION_ADMISSION_VERSION,
+  weightBands: [[15, 30], [23, 45], [40, 60], [Infinity, 75]],
+};
+// Johns Hopkins All Children's 住院儿童社区获得性肺炎路径的头孢曲松方案。
+const PEDIATRIC_PNEUMONIA_CEFTRIAXONE = {
+  indication: 'communityPneumonia', admissionVersion: PEDIATRIC_INFECTION_ADMISSION_VERSION,
+  perKg: 0.05, maxDose: 2,
+};
 const ROUTE_MAP = {
   norepi:     [{ r:'持续静脉泵入', on:1, pumpHalfLife:2 }],
   dopamine:   [{ r:'持续静脉泵入', pumpHalfLife:2 }],
@@ -452,10 +463,12 @@ const ROUTE_MAP = {
   acetaminophen:[{ r:'口服', d:500, on:30, du:240,
     pediatricDose:{ indication:'analgesia', perKg:15, maxDose:1000 } },
     { r:'栓剂', d:500, on:20, du:240 }],
-  ceftriaxone:[{ r:'静滴', d:2,  on:20, du:120 }, { r:'肌注', d:1,  on:30, du:180 }],
+  ceftriaxone:[{ r:'静滴', d:2,  on:20, du:120, pediatricDose:PEDIATRIC_PNEUMONIA_CEFTRIAXONE },
+               { r:'肌注', d:1,  on:30, du:180 }],
   cefoperazone:[{ r:'静滴', d:2, on:20, du:240, infusionMinutes:30 }, { r:'肌注', d:1, on:30, du:240 }],
   azithromycin:[{ r:'口服', d:500, on:50, du:720 }, { r:'静滴', d:500, on:30, du:720 }],
   levofloxacin:[{ r:'静滴', d:500,on:20, du:120 }, { r:'口服', d:500,on:40, du:240 }],
+  oseltamivir:[{ r:'口服', pediatricDose:PEDIATRIC_INFLUENZA_OSELTAMIVIR }],
   octreotide: [{ r:'静推', d:50, on:5, du:120 },
                { r:'持续静脉泵入', d:50, unit:'μg/h', pumpHalfLife:12, pumpStep:5, maxDose:100, pumpPause:true }],
   furosemide2: null,

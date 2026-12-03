@@ -15,7 +15,7 @@ const CASE_DIFFICULTIES = [
   ['极危', '三病理叠加 + 特殊体质'],
   ['噩梦', '三病理 + 双体质，交接线索有限'],
   ['急诊首诊', '常见病例，自主取证，有处置风险'],
-  ['专科首诊', '基础病种仍可出现，另开放儿科、专科与罕见病例'],
+  ['专科首诊', '开放儿科与专科病例。三级病单独出现，一级、二级病合并接诊'],
 ];
 function validCaseDifficulty(difficulty) {
   return Number.isInteger(difficulty) && difficulty >= 1 && difficulty <= CASE_DIFFICULTIES.length;
@@ -4612,7 +4612,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.8';
+const APP_VERSION = '1.62.9';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5820,6 +5820,10 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.9', notes: [
+    'N7 新随机接诊仅三级病单独出现。成人与儿科的一级、二级病均有伴病，二级仍最多合并一种。既有存档及会诊码可按原组合继续。',
+    '儿科低血糖、哮喘或持续惊厥可以合并流感、社区获得性肺炎。可通过病史与检查识别伴病，药卡给出相应的适龄用量。',
+  ] },
   { v: '1.62.8', notes: [
     '新增头孢哌酮。问诊可发现近期饮酒，院内饮酒也计入暴露；药卡提示联用风险，床旁可观察潮红、出汗与心率变化。',
     '补齐酒精和镇静镇痛药对通气的联合作用，更新氟马西尼用药限制、地高辛浓度与解毒反馈。',

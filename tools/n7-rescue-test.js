@@ -14,6 +14,7 @@ const n7 = 7;
 const afeId = 'amnioticFluidEmbolism';
 const primaryIds = G.MODULES.filter(module => G.minimumDifficulty(module) === n7 || module.id === 'varicealBleed').map(module => module.id);
 const pediatricIds = ['asthma', 'hypogly', 'seizure'];
+const pediatricCompanions = ['communityPneumonia', 'influenza'];
 
 const act = (S, id) => E.ACTIONS[id].apply(S);
 const lastOrder = (S, id) => S.given.findLast(order => order.id === id);
@@ -321,12 +322,13 @@ const paths = {
 
 function pediatricAdmissionCare(S) {
   const age = S.patient.age;
+  const canTakeOral = S.gcs >= 13 && !S.vent && S.rr <= 30 && S.seizure <= 0.20;
   if (S.tags.includes('asthma')) {
     if (S.airwayResistance > 0.20 && sinceOrder(S, 'salbutamol') >= 12 * minute) {
       medicine(S, 'salbutamol', undefined, '吸入');
       medicine(S, 'ipratropium', undefined, '吸入');
     }
-    if (S.gcs >= 13 && !S.vent && S.rr <= 30 && !E.medicationDoseGuide(S, 'dexamethasone', '口服').unavailableReason) {
+    if (canTakeOral && !E.medicationDoseGuide(S, 'dexamethasone', '口服').unavailableReason) {
       once(S, 'dexamethasone', age < 18 ? undefined : 8, '口服');
     }
   }
@@ -345,6 +347,20 @@ function pediatricAdmissionCare(S) {
     } else if (doses >= 2 && sinceOrder(S, 'lorazepam') >= 5 * minute) {
       once(S, 'levetiracetam', age < 18 ? undefined : 3000, '静滴');
     }
+  }
+  if (S.tags.includes('influenza')) {
+    test(S, 'influenza_pcr');
+    if (canTakeOral) once(S, 'oseltamivir', undefined, '口服');
+  }
+  if (S.tags.includes('communityPneumonia')) {
+    test(S, 'cxr');
+    once(S, 'ceftriaxone', undefined, '静滴');
+  }
+  if (canTakeOral && S.temp >= 38 && pediatricCompanions.some(id => S.tags.includes(id))) {
+    once(S, 'acetaminophen', undefined, '口服');
+  }
+  if (S.vent && S.ph < 7.30 && S.paco2 > 40 && S.ventRate < 20) {
+    E.setVentilatorSettings(S, { rate: 20 });
   }
   breathing(S, E.bp(S));
 }
@@ -388,7 +404,7 @@ function sampleNaturalCases(lastSeed, sweep = false) {
     if (spec.pediatricAdmission) {
       const age = spec.patient.age;
       const group = age === 6 || age >= 17 ? age : age < 12 ? '7–11' : '12–16';
-      const key = sweep ? seed : `${primary}:${group}`;
+      const key = sweep ? seed : JSON.stringify([primary, group, companions.sort()]);
       if (!selected.has(key)) selected.set(key, spec);
       continue;
     }
@@ -427,7 +443,15 @@ function main() {
     coverage.set(primary, counts);
     const { S, outcome, assessment } = rescue(spec);
     failedProcedures += Object.values(S.procedures ?? {}).flat().filter(attempt => attempt.outcome === 'failed').length;
-    if (outcome?.status === 'normal') continue;
+    if (outcome?.status === 'normal') {
+      if (spec.pediatricAdmission && spec.cases.length === 2) {
+        const companion = spec.cases[1];
+        const drug = companion === 'influenza' ? 'oseltamivir' : 'ceftriaxone';
+        assert.equal(S.microbiology?.caseId, companion, `seed=${spec.seed} 儿科伴病未进入感染病程`);
+        assert.ok(lastOrder(S, drug), `seed=${spec.seed} 儿科伴病未完成 ${drug} 治疗`);
+      }
+      continue;
+    }
     failed++;
     const elapsed = `${(S.t / minute).toFixed(1)} min`;
     const reasons = S.death ? [S.death.reason, ...assessment.reasons] : assessment.reasons;
@@ -440,17 +464,22 @@ function main() {
     assert.ok([...coverage.values()].some(counts => counts[1] > 0), '缺少自然生成的双病病例');
     assert.ok(specs.every(spec => spec.cases.length <= (spec.tier === 3 ? 1 : spec.tier === 2 ? 2 : 3)), '病种组合超限');
     for (const id of primaryIds) {
-      if (specs.some(spec => spec.cases[0] === id && spec.tier === 3) || id === 'varicealBleed') assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的单病病例 ${id}`);
+      if (specs.some(spec => spec.cases[0] === id && spec.tier === 3)) assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的单病病例 ${id}`);
       else assert.ok(coverage.get(id)?.[1] > 0, `缺少自然生成的混合病例 ${id}`);
     }
-    for (const id of pediatricIds) assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的儿科单病病例 ${id}`);
+    const pediatricCases = specs.filter(spec => spec.pediatricAdmission);
+    assert.ok(pediatricCases.every(spec => spec.cases.length === 2), '新版自然儿科接诊均应合并一种伴病');
+    for (const id of pediatricIds) {
+      const companions = pediatricCases.filter(spec => spec.cases[0] === id).map(spec => spec.cases[1]);
+      assert.deepEqual(new Set(companions), new Set(pediatricCompanions), `缺少自然生成的儿科复合病例 ${id}`);
+    }
     const varicealCases = specs.filter(spec => spec.cases[0] === 'varicealBleed');
     assert.equal(coverage.get('varicealBleed')[2], 0, '曲张出血最多叠加一种伴病');
     for (const subtype of ['esophageal', 'gastricFundal']) {
       const companions = varicealCases.filter(spec => spec.init.varicealBleed.subtype === subtype)
         .map(spec => spec.cases[1]);
-      assert.deepEqual(new Set(companions), new Set([undefined, 'asthma', 'hypogly', 'bph']),
-        `曲张出血 ${subtype} 的单病及兼容伴病均可自然接诊`);
+      assert.deepEqual(new Set(companions), new Set(['asthma', 'hypogly', 'bph']),
+        `曲张出血 ${subtype} 的兼容伴病均可自然接诊`);
     }
   }
   console.log(`N7 正常出院 ${specs.length - failed}/${specs.length}，其中救治过程中出现 ${failedProcedures} 次操作失败`);

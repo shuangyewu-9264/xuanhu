@@ -3465,7 +3465,9 @@ function give(S, drugId, dose, route, bill = true) {
       const du = selectedRoute.du ?? s.dur;
       // 静滴按该途径的默认总量换算强度；旧胰岛素有限泵入沿用 10 U 标尺。
       const medicalRescue = guide.regimen === 'hypoglycemia' || guide.regimen === 'persistentSeizure';
-      const refDose = medicalRescue ? guide.referenceDose
+      // 儿科抗感染医嘱按该年龄体重的治疗剂量换算，不因儿童绝对剂量较小而削弱疗效。
+      const pediatricAntiInfective = guide.pediatricAdapted && s.eff.infection < 0;
+      const refDose = medicalRescue || pediatricAntiInfective ? guide.referenceDose
         : s.id === 'insulin' && infusionMinutes ? s.dose : selectedRoute.d ?? s.dose;
       // 凝血因子补充和 MTX 裂解先接收总量，再由救援模型按体重换算浓度。
       const totalAmountScale = s.eff.warfarinFactors || s.eff.mtxCleavage
@@ -3604,6 +3606,8 @@ const MEDICATION_INDICATIONS = {
   asthmaAdjunct: '儿童中重度哮喘发作，联合短效支气管扩张剂雾化',
   asthmaSteroid: '儿童急性哮喘发作，全身糖皮质激素',
   analgesia: '儿童发热不适或轻中度疼痛',
+  influenza: '儿童疑似或确诊流感。住院或重症疑似流感应尽早治疗。常规每 12 小时一次，疗程 5 天，按病情调整。',
+  communityPneumonia: '儿童住院社区获得性细菌性肺炎静滴方案之一，按免疫接种、病情及药敏选药。本方案通常每 24 小时一次。',
 };
 
 function medicationRoute(drug, route) {
@@ -3645,7 +3649,10 @@ function medicationDoseGuide(S, id, route, dose) {
   const selected = drug ? medicationRoute(drug, routeName) : null;
   if (drug ? !selected : !legacy?.routes.includes(routeName)) return null;
   const unit = selected?.unit ?? drug?.unit ?? legacy?.unit;
-  const pediatricDose = pediatric ? selected?.pediatricDose : null;
+  const pediatricProtocol = selected?.pediatricDose;
+  const admissionVersion = pediatricProtocol?.admissionVersion;
+  const eligibleAdmission = admissionVersion == null || (S?.cas?.pediatricAdmission && S.cas.genVersion >= admissionVersion);
+  const pediatricDose = pediatric && eligibleAdmission ? pediatricProtocol : null;
   const regimen = pediatricDose?.indication;
   const perKgInput = /\/kg\b/.test(unit);
   const totalUnit = unit.replace('/kg', '');
@@ -3660,16 +3667,19 @@ function medicationDoseGuide(S, id, route, dose) {
   const ageMaxDose = youngerDose && age < youngerDose.age ? youngerDose.maxDose : pediatricDose?.maxDose;
   const protocolMaxDose = regimen === 'anaphylaxis' && weightKg < 30 ? 0.3 : ageMaxDose;
   if (pediatricDose) {
-    const { perKg, weightThreshold, lowerWeightDose, higherWeightDose } = pediatricDose;
+    const { perKg, weightBands, weightThreshold, lowerWeightDose, higherWeightDose } = pediatricDose;
     referenceDose = weightKg == null ? null : perKg
       ? Number(Math.min(perKg * weightKg, protocolMaxDose ?? Infinity).toPrecision(12))
-      : weightKg < weightThreshold ? lowerWeightDose : higherWeightDose;
+      : weightBands ? weightBands.find(([upperWeight]) => weightKg <= upperWeight)?.[1]
+        : weightKg < weightThreshold ? lowerWeightDose : higherWeightDose;
     maxDose = referenceDose;
   }
   let unavailableReason = null;
   if (S && selected) {
     if (selected.pediatricOnly && !pediatric) unavailableReason = '此途径用于儿科急救';
-    else if (pediatric && pediatricDose && !hasWeight) unavailableReason = '按公斤给药前需确认患儿体重';
+    else if (pediatricDose && !hasWeight) unavailableReason = '给药前需确认患儿体重';
+    else if (eligibleAdmission && pediatricProtocol?.indication === 'influenza' && selected.r === '口服' &&
+      (S.gcs < 13 || S.vent || isArrest(S))) unavailableReason = '当前患者无法安全口服';
     else if (pediatric) unavailableReason = pediatricMedicationBlocker(S, drug, selected, regimen);
     else if (selected.arrestOnly && !isArrest(S)) unavailableReason = '此途径用于心搏骤停';
   }

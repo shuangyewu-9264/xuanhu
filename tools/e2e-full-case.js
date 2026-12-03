@@ -118,7 +118,7 @@ async function main() {
       return [S.caseId, S.patient.name, S.running, S.given?.length || 0];
     });
     assert.deepEqual(resumed, ['hyperkalemia', records[0].患者, true, 0]);
-    // 真实的无脉性室速开局，经除颤与五分钟留观后沿用普通出院判定。
+    // 新版无脉性室速伴低血糖：除颤复苏后处理低血糖，继续监护。
     await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(7, 67), true, 7));
     await page.locator('#admissionIntro').click();
     const recovered = await page.evaluate(() => {
@@ -135,14 +135,22 @@ async function main() {
         Math.random = () => 0;
         E.ACTIONS.defib.apply(S);
       } finally { Math.random = random; }
+      if (!Number.isFinite(S.roscAt) || !S.tags.includes('hypogly') || S.glu >= 4) throw Error('复苏后应复评伴发低血糖');
+      if (!E.accessState(S).available) {
+        const { attempt } = E.startAccess(S, 'io');
+        E.tick(S, attempt.seconds);
+        window.CASEGEN.step(S, attempt.seconds, E);
+      }
+      if (!E.orderMedication(S, 'dextrose50', 12.5).ok) throw Error('未能给予葡萄糖');
       E.orderTest(S, 'cxr');
-      for (let i = 0; i < 302; i++) {
+      for (let i = 0; i < 840 && !E.dischargeCheck(S).ok; i++) {
         E.tick(S, 1);
         window.CASEGEN.step(S, 1, E);
       }
-      return Number.isFinite(S.roscAt) && E.dischargeCheck(S).ok && !S.tests.cxr.done;
+      return { assessment: E.dischargeCheck(S), pendingXray: !S.tests.cxr.done };
     });
-    assert.ok(recovered);
+    assert.ok(recovered.assessment.ok, recovered.assessment.reasons.join('、'));
+    assert.ok(recovered.pendingXray);
     if (await warning.isVisible()) await warning.click();
     await page.locator('#btnMenu').click();
     await rows.filter({ hasText: '办理出院' }).click();

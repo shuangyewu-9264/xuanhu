@@ -42,12 +42,17 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
       continue;
     }
     count++;
-    const { tier, ...clinical } = current;
-    assert.equal(tier, G.caseTier(G.MODULES.find(module => module.id === current.cases[0])));
-    assert.deepEqual(clinicalCase(clinical), clinicalCase(originalPediatric));
+    const { tier: previousTier, ...oldCase } = G.generateVersion(7, seed, 19);
+    assert.equal(previousTier, G.caseTier(G.MODULES.find(m => m.id === originalPediatric.cases[0])));
+    assert.deepEqual(clinicalCase(oldCase), clinicalCase(originalPediatric));
+    assert.deepEqual(current.patient, originalPediatric.patient);
+    assert.equal(current.cases[0], originalPediatric.cases[0]);
     assert.ok(!protectedIds.has(previous.cases[0]), '保留成人专科自然抽签');
-    assert.equal(current.cases.length, 1);
-    const [id] = current.cases;
+    assert.equal(current.cases.length, 2);
+    const [id, infection] = current.cases;
+    assert.ok(['influenza', 'communityPneumonia'].includes(infection));
+    assert.ok(current.init.infection > 0.18);
+    assert.ok(current.admission.history.some(fact => fact.moduleId === infection));
     assert.ok(pediatricIds.includes(id));
     assert.equal(current.age, current.patient.age);
     assert.equal(current.weight, current.patient.weight);
@@ -57,7 +62,7 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
     assert.equal(G.generate(7, seed, [id]).pediatricAdmission, undefined);
     assert.doesNotMatch(JSON.stringify(current.admission), /慢性阻塞性肺疾病|慢性肾病|慢性贫血|吸烟|饮酒|妊娠/);
     assert.equal(current.alcoholExposure, undefined);
-    if (id === 'asthma') assert.equal(current.name, '急性哮喘');
+    if (id === 'asthma') assert.ok(current.name.startsWith('急性哮喘 + '));
     if (id === 'hypogly') assert.deepEqual(current.comorbidities, ['1 型糖尿病']);
     if (current.age === 6) assert.ok(current.patient.height < 130 && current.weight < 36);
     if (current.age === 18) assert.ok(current.patient.height > 150 && current.weight > 30);
@@ -201,6 +206,9 @@ for (const seed of [66, 76]) {
       assert.equal(spec.tier, Math.max(...tiers));
       const limit = difficulty <= 2 || spec.tier === 3 ? 1 : difficulty === 3 || spec.tier === 2 ? 2 : 3;
       assert.ok(spec.cases.length <= limit);
+      if (difficulty === 7) assert.equal(spec.cases.length === 1, spec.tier === 3,
+        `N7 种子 ${seed}：${spec.cases.join(' + ')}`);
+      if (difficulty < 7 && seed < 100) assert.deepEqual(clinicalCase(spec), clinicalCase(G.generateVersion(difficulty, seed, 19)));
       for (const id of spec.cases) {
         assert.ok(difficulty >= G.minimumDifficulty(modules.get(id)));
         seen.add(id);
@@ -208,7 +216,7 @@ for (const seed of [66, 76]) {
       if (spec.cases[0] === 'obstructivePyelonephritis' && spec.cases.length === 2) {
         obstructiveCompanions.add(spec.cases[1]);
       }
-      if (spec.cases.length === 1 && !candidates.has(spec.cases[0])) candidates.set(spec.cases[0], spec);
+      if (!spec.pediatricAdmission && !candidates.has(spec.cases[0])) candidates.set(spec.cases[0], spec);
     }
     assert.deepEqual(seen, difficulty < 7 ? sharedIds : new Set(modules.keys()));
   }
@@ -463,7 +471,7 @@ for (const seed of [42, 43]) {
 {
   const codeV18 = 'HX2-eyJ2IjoyLCJjIjoiZ2VuIiwicyI6MTE2LCJnIjoxOCwiZCI6NywicCI6eyJuIjoi546L5YWwIiwieCI6IuWlsyIsImEiOjQwLCJ3Ijo3NSwiaCI6MTY0fX0-56n0';
   const previous = SHARE.rebuild(SHARE.parse(codeV18).data, E);
-  const current = G.generate(7, 116);
+  const current = G.generateVersion(7, 116, 19);
   const isRecentDrink = fact => fact.kind === 'recentAlcoholExposure';
   const { alcoholExposure, ...clinical } = current;
   assert.deepEqual(alcoholExposure, { grams: 30, minutesBeforeArrival: 60 });
