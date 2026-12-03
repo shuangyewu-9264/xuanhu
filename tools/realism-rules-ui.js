@@ -91,6 +91,10 @@ async function recordCount(page) {
 }
 
 async function assertSignedOutcome(page, prompt, status) {
+  if (status !== 'normal') {
+    // 已恢复自主循环也必须通过正常出院判定，才会显示复苏转归。
+    await page.evaluate(() => { window.dischargeTestPatient.roscAt = 0; });
+  }
   await prompt.getByRole('button', { name: /确认签字出院/ }).click();
   await page.locator('#detail.on .case-review-summary').waitFor();
   const result = await page.evaluate(() => {
@@ -107,10 +111,8 @@ async function assertSignedOutcome(page, prompt, status) {
   assert.equal(shared.sc, undefined);
   assert.equal(shared.penalized, undefined);
   assert.equal(record.签字评估.status, status);
-  if (status !== 'normal') {
-    assert.equal(await page.locator('#detail.on .case-review-education').count(), 0);
-    assert.equal(record.结案科普, undefined);
-  }
+  assert.equal(record.结局说明, undefined);
+  assert.equal(await page.locator('#detail.on #dName').innerText(), status === 'failed' ? '出院判定失败' : '患者出院');
 }
 
 async function startSodiumObservation(page) {
@@ -169,7 +171,6 @@ async function testFailedDischarge(page) {
   assert.equal(await recordCount(page), 0);
   prompt = await openSigning(page, false);
   await assertSignedOutcome(page, prompt, 'failed');
-  assert.equal(await page.locator('#dName').innerText(), '出院判定失败');
   assert.match(await page.locator('#detail.on').innerText(), /血钾/);
 
   await page.reload();
