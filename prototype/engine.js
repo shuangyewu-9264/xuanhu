@@ -1175,11 +1175,18 @@ const PEDIATRIC_VITALS = [
   { age: 16, hrMin: 60, hrMax: 115, rrMin: 14, rrMax: 25, hrRest: 78, rrRest: 13 },
 ];
 
+function pediatricVitalRanges(age) {
+  if (!(age >= 6 && age < 18)) return null;
+  const band = PEDIATRIC_VITALS[Math.floor((age - 6) / 2)];
+  const systolicMin = age <= 10 ? 70 + 2 * Math.floor(age) : 90;
+  return { ...band, systolicMin, mapMin: Math.round(systolicMin * 65 / 90) };
+}
+
 function patientBodyPhysiology(patient, cas, hasMeasuredBody = true) {
   const { age, sex, height, weight } = patient;
   const bmi = weight / (height / 100) ** 2;
-  if (age >= 6 && age < 18) {
-    const vital = PEDIATRIC_VITALS[Math.min(PEDIATRIC_VITALS.length - 1, Math.floor((age - 6) / 2))];
+  const vital = pediatricVitalRanges(age);
+  if (vital) {
     const growth = PATIENT_TRAITS?.childGrowthReference(age, sex);
     const referenceWeight = (growth?.bmiMedian ?? 18) * (height / 100) ** 2;
     // 超出健康体重的部分不等比例增加循环容量；潮气量随身高参照体重。
@@ -1187,13 +1194,11 @@ function patientBodyPhysiology(patient, cas, hasMeasuredBody = true) {
     const volume = clamp(circulatingWeight * lerp(0.077, 0.070, (age - 6) / 11) / 4.55, 0.22, 1.35);
     const flow = clamp(Math.sqrt(height * circulatingWeight / 3600) / 1.83, 0.28, 1.25);
     const tidal = clamp(referenceWeight / 70, 0.20, 1.15);
-    const systolicMin = age <= 10 ? 70 + 2 * Math.floor(age) : 90;
-    const mapMin = Math.round(systolicMin * 65 / 90);
     return { pediatric: true, volume, flow, stroke: flow * 78 / vital.hrRest, tidal,
       pressure: lerp(0.88, 1, (age - 6) / 11), ventilation: tidal * (vital.rrRest + 4) / 16,
       urine: circulatingWeight * lerp(1.55, 1.10, (age - 6) / 11) / 70,
       creatinine: clamp(0.45 + 0.55 * flow, 0.55, 1),
-      ...vital, systolicMin, mapMin };
+      ...vital };
   }
   // 旧生成器病例继续沿用原始成人容量标尺。
   if ((cas.genVersion > 0 && cas.genVersion < 17) || !hasMeasuredBody) return null;
@@ -6061,7 +6066,7 @@ function finalScore(S) {
 
 const API = {
   MENTOR_DEDUCTION_POINTS, hasPulse, isArrest, arrestPerfusionInadequate, arrestSupportPrompt, DEFIB_ENERGIES, defibEnergies, setDefibEnergy, defibChargeSeconds, defibChargeStart, defibChargeRemaining,
-  setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot, patientVitalRanges,
+  setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot, patientVitalRanges, pediatricVitalRanges,
               medicationOrder, medicationDoseGuide, orderMedication, accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,
               ADVANCED_DEVICES: ADVANCED.DEVICES, advancedDevice, advancedDeviceAction, advancedDeviceReadings, ttmStartBlocker, vaEcmoReadings, iabpStartBlocker,

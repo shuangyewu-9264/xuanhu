@@ -67,7 +67,9 @@ async function main() {
     await page.waitForFunction(() => window.__LIFE_GAME.beds.length === 0);
     const review = page.locator('#detail.on');
     const title = review.locator('#dName');
+    const lastLogMessage = review.locator('.case-review-log ol > li').last().locator('div');
     assert.equal(await title.innerText(), '患者出院');
+    assert.equal(await lastLogMessage.innerText(), '患者出院');
     assert.equal(await review.getByText('急诊之后', { exact: true }).count(), 0);
     await page.getByText('分享本例', { exact: true }).click();
     const shareCode = await page.getByLabel('本例分享码').inputValue();
@@ -152,9 +154,13 @@ async function main() {
     assert.equal(Object.hasOwn(record, '结案科普'), false);
     await page.reload();
     await page.locator('#lobby [data-act="records"]').click();
-    assert.equal(await rows.first().locator('.tag').innerText(), `${roscTitle} · ${record.耗时} 分钟`);
-    await rows.first().click();
+    const latestRecord = rows.first();
+    const latestTag = latestRecord.locator('.tag');
+    await latestTag.waitFor();
+    assert.equal(await latestTag.textContent(), `${roscTitle} · ${record.耗时} 分钟`);
+    await latestRecord.click();
     assert.equal(await title.innerText(), roscTitle);
+    assert.equal(await lastLogMessage.innerText(), roscTitle);
     assert.deepEqual(errors, []);
     console.log('高钾教学病例和复苏病例通过。结案标题、归档病历和手册记录符合预期。');
   } finally {

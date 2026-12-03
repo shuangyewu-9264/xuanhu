@@ -297,6 +297,34 @@ async function testEmergencyAssessmentRefresh(page) {
   assert.equal(await recordCount(page), 1);
 }
 
+async function testDischargeStandards(page) {
+  const standards = page.locator('#detail.on[data-view="discharge-standards"]');
+  const rules = standards.locator('#dKv');
+  await page.locator('#lobby [data-act="dischargeStandards"]').click();
+  assert.equal(await standards.locator('#dName').innerText(), '出院规范');
+  const reference = await rules.innerText();
+  assert.match(reference, /6–7\s*岁/);
+  assert.match(reference, /16–30/);
+  assert.match(reference, /\bN6\b/);
+  assert.match(reference, /办理出院/);
+  assert.match(reference, /感染性尿路梗阻/);
+  const signingRule = rules.getByRole('listitem').filter({ has: page.getByText('真实出院', { exact: true }) });
+  assert.match(await signingRule.innerText(), /扣\s*30\s*分/);
+  await page.locator('#detailX').click();
+
+  await startPatient(page, true, 7);
+  await page.evaluate(() => { window.__LIFE_GAME.S.k = 6.1; });
+  await page.locator('#btnMenu').click();
+  const menu = page.locator('#sheet.on');
+  await menu.getByText('出院评估', { exact: true }).click();
+  const assessment = page.locator('#detail.on[data-view="discharge"]');
+  await assessment.locator('#edDischargeStatus').waitFor();
+  await page.locator('#detailX').click();
+  await menu.getByText('出院规范', { exact: true }).click();
+  assert.equal(await rules.innerText(), reference);
+  assert.equal(await standards.locator('#edDischargeStatus').count(), 0);
+}
+
 async function openWangDischargeAssessment(page, difficulty) {
   const consult = await page.evaluate(level => {
     // 按原会诊版本重建王雪的高血压急症，后续病种池变化不会改变待复评的体征。
@@ -479,6 +507,7 @@ async function main() {
     await withPage(browser, testFailedDischarge);
     await withPage(browser, testSodiumObservation);
     await withPage(browser, testReviewClearsAfterDischarge);
+    await withPage(browser, testDischargeStandards);
     await withPage(browser, testEmergencyAssessmentRefresh);
     await withPage(browser, testCirculationReview);
     for (const difficulty of [6, 7]) {

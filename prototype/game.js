@@ -49,7 +49,7 @@ let bigFont = false;
 let nightMode = false;
 const REALISM_RULES = {
   insurance: { name: REALISM_BONUS.names.insurance, note: '普通病例按参保类型结算并追踪家庭自付。无病探索可自由使用设备和药品。' },
-  signedDischarge: { name: REALISM_BONUS.names.signedDischarge, note: '自行判断出院时机。签字后结算，病情未达标扣分，重大问题直接判负。' },
+  signedDischarge: { name: REALISM_BONUS.names.signedDischarge, note: '自行判断急诊结案时机。仅有一般问题时签字扣分，有重大问题时判本例失败。' },
   noPause: { name: REALISM_BONUS.names.noPause, note: '全病房持续推进，仍可调整倍速、快进或等病情变化。' },
 };
 const realismRules = { insurance: false, signedDischarge: false, noPause: false };
@@ -2455,7 +2455,7 @@ function openDischargeStandards() {
 }
 
 function confirmSignedDischarge(patient) {
-  openSheet('是否签字出院？', patient.patient.name, [
+  openSheet('是否签字出院？', `${patient.patient.name} · 签字后结束本次急诊`, [
     { n: '取消', tag: '', amt: '', run: openBedsideMenu },
     { n: '确认签字出院', tag: '', amt: '', run: () => {
       if (!hasCurrentWard() || !realismRules.signedDischarge) return;
@@ -4247,7 +4247,7 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
   for (const note of r.病史复盘 || []) summary.push(['病史复盘', note]);
   const signing = r.签字评估;
   if (signing) {
-    const labels = { normal: signing.disposition ? `符合${r.结局}条件` : '符合全部出院条件',
+    const labels = { normal: '符合全部结案条件',
       penalized: '未完全达标，扣分出院', failed: '仍有重大问题，本例失败' };
     summary.push(['签字时评估', labels[signing.status]]);
     if (signing.majorReasons.length) summary.push(['重大问题', signing.majorReasons.join('；')]);
@@ -4275,7 +4275,8 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
   const log = r.操作日志 && preAdmissionLogsFirst(r.操作日志.map(row => ({ row, time: byId.get(row[3])?.reportedAt })));
   const renderLog = ([stamp, message, sample, reportId]) => {
     const report = byId.get(reportId);
-    const receipt = report ? reportDetails(report, message) : escapeHtml(displayInfusionReceipt(message));
+    const outcomeMessage = message === '患者出院' && r.结局说明 ? r.结局说明 : message;
+    const receipt = report ? reportDetails(report, message) : escapeHtml(displayInfusionReceipt(outcomeMessage));
     if (report) byId.delete(reportId);
     const oldReceipt = !report && message === '床旁胸片 结果已出' ? '<small>此回执未保存对应的报告正文。</small>' : '';
     return `<li><time>${escapeHtml(stamp)}</time><div>${receipt}${oldReceipt}${sample ? '<small>' + escapeHtml(sample) + '</small>' : ''}</div></li>`;
@@ -4304,7 +4305,7 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
   if (pendingCultures.length) {
     const panel = document.createElement('section');
     panel.className = 'case-review-section';
-    panel.innerHTML = '<h5>离院后培养补报</h5>' + cultureAddenda.map(report => reportDetails(report)).join('') +
+    panel.innerHTML = '<h5>结案后培养补报</h5>' + cultureAddenda.map(report => reportDetails(report)).join('') +
       (Number.isFinite(nextCulture) ? '<p>下次回报 ' + caseTime(nextCulture) + '</p><button type="button" class="pill">快进至下次补报</button>' : '');
     panel.querySelector('button')?.addEventListener('click', () => {
       r.培养复阅时间 = nextCulture;

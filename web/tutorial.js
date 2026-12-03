@@ -10,7 +10,7 @@ const PAGES = [
   {
     id: 'what', title: '这是什么', html: `
       <div class="tut-h">你是一名病房值班医生</div>
-      <div class="tut-row"><b>目标</b><span>把病人治好、活着送出院。治不好或治死，都算这局结束。</span></div>
+      <div class="tut-row"><b>目标</b><span>稳住患者，处理急症，复评达标后结案。结算页显示患者出院或后续住院去向。</span></div>
       <div class="tut-row"><b>方式</b><span>问病史 → 查体 → 开检查 → 处理 → 复查，循环直到达标。</span></div>
       <div class="tut-row"><b>难点</b><span>时间一直在走。血钾还没降下来，隔壁床血压又掉了。</span></div>
       <div class="tut-note">游戏不会直接告诉你病名。诊断要靠你自己问出来、查出来，结算时才揭晓。</div>`,
@@ -122,23 +122,22 @@ const PAGES = [
       <div class="tut-row"><b>倍速</b><span>1× 为正常速度，4×、16×、32× 依次加快。病情也会同步变化。</span></div>
       <div class="tut-row"><b>等病情变化</b><span>全病房快进，任一床出现明显变化或危急就自动停下并恢复 1×。安全的等待方式。</span></div>
       <div class="tut-row"><b>暂停</b><span>冻结所有床位，用来思考或查术语表。「禁用暂停」规则下不可用。</span></div>
-      <div class="tut-row"><b>多床</b><span>最多 4 张床同步流逝。底部胶囊切换；某床出院或死亡，床位自动空出。</span></div>
+      <div class="tut-row"><b>多床</b><span>最多 4 张床同步流逝。底部胶囊切换；一例结束后，床位自动空出。</span></div>
       <div class="tut-row"><b>取舍</b><span>两床同时危急时，先救"几分钟内会死"的那个。</span></div>
       <div class="tut-note">新手最常见的问题不是不会治，而是"一直在看一张床"。</div>`,
   },
   {
-    id: 'discharge', title: '出院与签字', html: `
-      <div class="tut-h">两种出院</div>
-      <div class="tut-row"><b>正常出院</b><span>菜单首项「出院评估」，全部达标才能办理。</span></div>
-      <div class="tut-row"><b>签字出院</b><span>开启「真实出院」后，你可以不达标也放人，但要承担后果。</span></div>
+    id: 'discharge', title: '急诊结案与签字', html: `
+      <div class="tut-row"><b>常规结案</b><span>菜单先显示「出院评估」。全部达标后，选择「办理出院」结束本次急诊。</span></div>
+      <div class="tut-row"><b>签字结案</b><span>开启「真实出院」后，自行判断何时从「办理出院」签字。</span></div>
       <div class="tut-h" style="margin-top:14px">签字的三种结果</div>
       <table class="tut-tb">
         <tr><th>情况</th><th>结果</th></tr>
-        <tr><td>全部达标</td><td>正常结算</td></tr>
+        <tr><td>全部达标</td><td>正常结算，标题显示患者实际去向</td></tr>
         <tr><td>只有一般问题</td><td>扣 30 分，没有用时奖励</td></tr>
         <tr><td>有重大问题</td><td>本例失败，0 分</td></tr>
       </table>
-      <div class="tut-note">重大问题的判定看生命体征、治疗依赖和病例专属规则——不是你想签就能签。</div>`,
+      <div class="tut-note">签字前可结合生命体征、仍在使用的治疗支持和病例专属规则判断病情。</div>`,
   },
   {
     id: 'trap', title: '新手十个坑', html: `
@@ -164,7 +163,7 @@ const PAGES = [
       <div class="tut-row"><b>7 专科首诊</b><span>沿用首诊规则，还可能遇到复杂心律失常、主动脉夹层或少见中毒。</span></div>
       <div class="tut-h" style="margin-top:14px">三个现实规则（可独立开关）</div>
       <div class="tut-row"><b>医保与自付</b><span>家庭自付用到预算的一半免扣，用满扣 15 分，达到两倍扣 30 分封顶。</span></div>
-      <div class="tut-row"><b>真实出院</b><span>允许签字放人，但可能扣分或判失败。</span></div>
+      <div class="tut-row"><b>真实出院</b><span>由你签字结束本次急诊，结算按签字时的病情判定。</span></div>
       <div class="tut-row"><b>禁用暂停</b><span>不能停表，必须在流动的时间里决策。</span></div>`,
   },
   {
