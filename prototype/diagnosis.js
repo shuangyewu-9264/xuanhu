@@ -189,11 +189,160 @@ function myxedemaPattern(c) {
     s.gcs >= 3 && s.gcs < 14 && s.hr > 0 && s.hr < 60 && ((s.rr > 0 && s.rr <= 12) || s.paco2 > 45);
 }
 
+function documentedHistory(c, pattern) {
+  return [c.S.intake?.chief, ...(c.S.intake?.known || [])].some(fact => pattern.test(fact?.text || ''));
+}
+
+function reportedFinding(c, types, label, matches = item => item.flag === '异常' || item.flag === '阳性') {
+  return (c.S.diagnosticReports || []).some(report => types.includes(report.type) &&
+    report.rows?.some(item => label.test(item.label) && matches(item)));
+}
+
+function documentedFever(c, threshold = 38) {
+  return Math.max(c.s.temp ?? 0, c.S.admissionVitals?.temp ?? 0) >= threshold;
+}
+
+function urinaryInfectionEvidence(c) {
+  const pyuria = reportedFinding(c, ['urinalysis'], /白细胞/);
+  const urineCulture = reportedFinding(c, ['urine_culture'], /初步发现|鉴定|检出菌/,
+    item => item.flag === '阳性' || item.label === '鉴定' || item.label === '检出菌');
+  return pyuria ? '尿白细胞或白细胞酯酶升高' : urineCulture ? '已回报的尿培养提示细菌生长' : '';
+}
+
 /* ---------------- 诊断规则 ----------------
  * 每条规则返回 null 或 { score: 0..1, evidence: [] }。
  * priority 只在分数接近时用于排序，不改变分数本身。
  * ------------------------------------------ */
 const RULES = [
+  /* ===== 局灶感染 ===== */
+  {
+    id: 'obstructivePyelonephritis', name: '梗阻性肾盂肾炎', priority: 96,
+    tags: ['obstructivePyelonephritis', 'infection', 'renal'], diff: ['急性肾盂肾炎', '单纯输尿管结石'],
+    test(c) {
+      if (!c.observed('upperTractObstruction')) return null;
+      const urine = urinaryInfectionEvidence(c);
+      if (!documentedFever(c) && !urine) return null;
+      return { score: 0.98, evidence: ['超声提示结石伴上尿路梗阻', urine || '病程中记录发热'] };
+    },
+  },
+  {
+    id: 'pyelonephritis', name: '急性肾盂肾炎', priority: 85,
+    tags: ['pyelonephritis', 'infection', 'renal'], diff: ['急性膀胱炎', '感染性尿路梗阻', '肾绞痛'],
+    test(c) {
+      if (c.observed('upperTractObstruction')) return null;
+      const flank = reportedFinding(c, ['abdomen'], /肋脊角叩击痛/) || documentedHistory(c, /腰痛|腰背.*痛|腰绞痛/);
+      const urine = urinaryInfectionEvidence(c);
+      if (!flank || (!documentedFever(c) && !urine)) return null;
+      return { score: urine ? 0.94 : 0.81, evidence: ['腰痛或肋脊角叩击痛提示上尿路受累', urine || '病程中记录发热'] };
+    },
+  },
+  {
+    id: 'cystitis', name: '急性膀胱炎', priority: 78,
+    tags: ['cystitis', 'infection', 'urinary'], diff: ['急性肾盂肾炎', '尿道炎', '尿路结石'],
+    test(c) {
+      if (documentedFever(c) || !documentedHistory(c, /尿频|频繁想排尿/) || !documentedHistory(c, /尿痛|排尿末有灼痛/)) return null;
+      const urine = urinaryInfectionEvidence(c);
+      return { score: urine ? 0.93 : 0.79, evidence: ['已问得尿频和排尿痛', urine] };
+    },
+  },
+  {
+    id: 'communityPneumonia', name: '社区获得性肺炎', priority: 87,
+    tags: ['communityPneumonia', 'infection', 'respiratory'], diff: ['流行性感冒', '肺水肿', '急性肺栓塞'],
+    test(c) {
+      const consolidation = reportedFinding(c, ['cxr'], /影像所见/,
+        item => /斑片状实变/.test(item.value));
+      const cough = documentedHistory(c, /咳嗽|咳痰|咳出.*痰/);
+      if (consolidation && (cough || documentedFever(c))) return { score: 0.96, evidence: ['胸片记录局灶斑片状实变，且有呼吸道症状或发热'] };
+      if (!cough || !documentedFever(c) || !(c.flag('pulmonaryInfiltrate') >= 0.35)) return null;
+      return { score: 0.82, evidence: ['已问得咳嗽，伴发热和局灶肺部病变（推演）'] };
+    },
+  },
+  {
+    id: 'cellulitis', name: '非化脓性蜂窝织炎', priority: 79,
+    tags: ['cellulitis', 'infection', 'skin'], diff: ['皮肤脓肿', '深静脉血栓', '接触性皮炎'],
+    test(c) {
+      if (c.observed('drainableAbscess')) return null;
+      const skin = reportedFinding(c, ['skin', 'legs', 'soft_tissue_us'], /左小腿|软组织/,
+        item => /片状红肿.*未触及波动感|蜂窝样水肿/.test(item.value));
+      if (skin) return { score: 0.94, evidence: ['局部弥漫红肿、皮温升高或蜂窝样水肿，未见明确脓腔'] };
+      if (!documentedHistory(c, /小腿.*红[、，].*肿[、，].*(疼|痛)/)) return null;
+      return { score: 0.76, evidence: ['病史记录小腿红肿疼痛'] };
+    },
+  },
+  {
+    id: 'skinAbscess', name: '皮肤脓肿', priority: 82,
+    tags: ['skinAbscess', 'infection', 'skin'], diff: ['非化脓性蜂窝织炎', '感染性皮脂腺囊肿'],
+    test(c) {
+      if (c.observed('drainableAbscess') || c.S.abscessSampleAvailable) {
+        return { score: 0.96, evidence: ['检查或引流支持存在局部脓腔'] };
+      }
+      if (!documentedHistory(c, /大腿.*疼痛性肿块/)) return null;
+      return { score: 0.73, evidence: ['病史记录局限性疼痛肿块，需复查波动感或软组织超声'] };
+    },
+  },
+  {
+    id: 'influenza', name: '流行性感冒', priority: 77,
+    tags: ['influenza', 'infection', 'respiratory'], diff: ['其他病毒性呼吸道感染', '社区获得性肺炎'],
+    test(c) {
+      if (reportedFinding(c, ['influenza_pcr'], /流感病毒核酸/)) {
+        return { score: 0.98, evidence: ['已回报流感病毒核酸阳性'] };
+      }
+      if (!documentedFever(c) || !documentedHistory(c, /突发发热.*全身酸痛|突然发冷.*全身酸痛/)) return null;
+      return { score: 0.77, evidence: ['突发发热伴全身肌痛'] };
+    },
+  },
+  {
+    id: 'bacterialMeningitis', name: '急性细菌性脑膜炎', priority: 96,
+    tags: ['bacterialMeningitis', 'infection', 'neurologic'], diff: ['病毒性脑膜脑炎', '蛛网膜下腔出血', '重症感染相关脑病'],
+    test(c) {
+      if (reportedFinding(c, ['csf_culture'], /脑脊液常规/)) {
+        return { score: 0.99, evidence: ['脑脊液报告呈中性粒细胞升高、蛋白升高和糖比降低'] };
+      }
+      const meningism = reportedFinding(c, ['neuro'], /脑膜刺激征/);
+      const headache = documentedHistory(c, /剧烈头痛|头痛.*明显加重/);
+      if (!documentedFever(c) || !(meningism || (headache && c.s.gcs < 14))) return null;
+      return { score: meningism ? 0.92 : 0.83, evidence: [meningism ? '高热合并检查记录的脑膜刺激征' : '高热伴快速加重的头痛和意识改变'] };
+    },
+  },
+
+  /* ===== 内分泌 ===== */
+  {
+    id: 'adrenalCrisis', name: '肾上腺危象', priority: 94,
+    tags: ['adrenalCrisis', 'endocrine', 'circulation'], diff: ['感染性休克', '单纯低血糖', '容量不足'],
+    test(c) {
+      const { s } = c;
+      const established = documentedHistory(c, /氢化可的松.*氟氢可的松|类固醇急救卡|原发性肾上腺功能减退/);
+      const hypotension = (s.map > 0 && s.map < 65) || (s.sys > 0 && s.sys < 90);
+      const hyponatremia = s.na > 0 && s.na < 132;
+      const hyperkalemia = s.k >= 5.5;
+      const hypoglycemia = s.glu > 0 && s.glu < 3.9;
+      if (!hypotension || !hyponatremia || !(hyperkalemia && (hypoglycemia || established) || hypoglycemia && established)) return null;
+      const evidence = ['低血压伴低血钠', hyperkalemia && `血钾 ${s.k} mmol/L`, hypoglycemia && `血糖 ${s.glu} mmol/L`,
+        established && '已获既往肾上腺激素替代记录'];
+      return { score: established ? 0.99 : 0.92, evidence };
+    },
+  },
+  {
+    id: 'hypercalcemia', name: '高钙血症', priority: 83,
+    tags: ['hypercalcemia', 'electrolyte'], diff: ['甲状旁腺功能亢进', '药物相关高钙血症', '其他原因的腹痛和脱水'],
+    test(c) {
+      const { ca } = c.s;
+      if (ca < 1.45) return null;
+      return { score: ca >= 1.75 ? 0.88 : 0.69, evidence: [`离子钙 ${ca} mmol/L`] };
+    },
+  },
+  {
+    id: 'hypercalcemicPancreatitis', name: '急性胰腺炎伴高钙血症', priority: 93,
+    tags: ['pancreatitis', 'hypercalcemia', 'electrolyte'], diff: ['胆源性急性胰腺炎', '其他原因的急性胰腺炎'],
+    test(c) {
+      const lipase = reportedFinding(c, ['lipase'], /脂肪酶/);
+      const calc = (c.S.diagnosticReports || []).find(report => (report.type === 'poct_ica' && report.values?.ca >= 1.45) ||
+        (report.type === 'total_calcium' && report.values?.totalCalcium >= 2.8));
+      if (!lipase || !(calc || c.s.ca >= 1.45)) return null;
+      return { score: 0.97, evidence: ['胰脂肪酶明显升高', calc ? '已回报总钙或离子钙升高' : `离子钙 ${c.s.ca} mmol/L`] };
+    },
+  },
+
   {
     id:'aorticDissection', name:'急性 Stanford A 型主动脉夹层', priority:97, tags:['aorticDissection', 'circulation'],
     diff:['急性冠脉综合征', '肺栓塞', '心包压塞'],
@@ -540,6 +689,12 @@ const RULES = [
       const s = c.s;
       const inf = c.flag('infection');
       if (inf === 0) return null;
+      // 有感染灶的患者也可能仅有局部感染或短暂灌注异常。
+      if (c.S.microbiology && s.map >= 65 && s.sys >= 90) {
+        const support = root.LIFE?.activeCirculationSupport?.(c.S);
+        if (!support?.running?.length && !support?.timed?.length) return null;
+      }
+      if (inf < 0.55 && c.flag('adrenalDeficit') > 0.35 && s.na < 132 && s.glu > 0 && s.glu < 3.9) return null;
       const fever = s.temp >= 38.3;
       const hypoperf = s.sys < 95 || s.lac > 2.5;
       const tachy = s.hr > 100;
@@ -900,7 +1055,7 @@ function severityOf(s, temp) {
     ? root.LIFE.temperatureStatus(temp) === 'crit' : temp < 35 || temp >= 39.5);
   if (isArrest(s) || s.k > 7 || s.sys < 70 || spo2Below(s, 80)
       || s.gcs <= 6 || s.ph < 6.95) return 'critical';
-  if (s.k > 6.0 || s.k < 2.8 || s.na < 120 || s.sys < 85 || spo2Below(s, 88)
+  if (s.k > 6.0 || s.k < 2.8 || s.na < 120 || s.ca >= 1.75 || s.sys < 85 || spo2Below(s, 88)
       || s.gcs <= 9 || s.ph < 7.15 || s.hco3 < 10 || s.lac > 4 || severeTemp
       || s.hb < 80 || s.cr > 350
       || (num(s.gsh) != null && num(s.gsh) < 0.25)

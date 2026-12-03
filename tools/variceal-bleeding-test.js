@@ -76,7 +76,7 @@ function seedsBySubtype(difficulty, only) {
   for (let seed = 0; seed < 2048 && seeds.size < subtypes.length; seed++) {
     const cas = G.generate(difficulty, seed, only);
     if (cas.cases[0] !== condition) continue;
-    if (difficulty === 6 || only) assert.deepEqual(cas.cases, [condition]);
+    if (difficulty <= 2 || only) assert.deepEqual(cas.cases, [condition]);
     if (cas.cases.length !== 1) continue;
     const subtype = E.create(cas).varicealBleed.subtype;
     if (!seeds.has(subtype)) seeds.set(subtype, seed);
@@ -86,10 +86,17 @@ function seedsBySubtype(difficulty, only) {
 }
 
 assert.ok(G.VERSION >= mixedVersion);
-assert.throws(() => G.generate(5, 1, [condition]), /难度 6/);
+assert.throws(() => G.generateVersion(5, 1, mixedVersion, [condition]), /难度 6/);
+assert.deepEqual(G.generate(1, 1, [condition]).cases, [condition]);
 for (const companion of [...Object.keys(companions), 'bleed']) {
-  assert.throws(() => G.generate(6, 1, [condition, companion]), /单病种/);
+  assert.throws(() => G.generate(2, 1, [condition, companion]), /单病种/);
+  assert.throws(() => G.generateVersion(6, 1, mixedVersion, [condition, companion]), /单病种/);
   assert.throws(() => G.generateVersion(7, 1, standaloneVersion, [condition, companion]), /单病种/);
+}
+for (const difficulty of [3, 4, 5, 6, 7]) {
+  for (const companion of Object.keys(companions)) {
+    assert.deepEqual(G.generate(difficulty, 1, [companion, condition]).cases, [condition, companion]);
+  }
 }
 assert.throws(() => G.generate(7, 1, [condition, 'asthma', 'hypogly']), /伴病数量/);
 for (const incompatible of ['bleed', 'digoxinTox', condition, 'unknown']) {
@@ -105,7 +112,7 @@ for (const [seed, cases, patient] of [
   assert.equal(legacy.patient.name, patient);
   assert.equal(E.create(legacy).varicealBleed, undefined);
 }
-for (const difficulty of [6, 7]) {
+for (const difficulty of [1, 6, 7]) {
   for (const [subtype, seed] of seedsBySubtype(difficulty)) {
     const natural = G.generate(difficulty, seed);
     const replay = G.generateVersion(difficulty, seed, natural.genVersion);

@@ -150,6 +150,15 @@ console.log('seed | 生成病理 | t=0 主诊断 | 10min 主诊断 | 置信 | �
 console.log('-----|----------|-------------|--------------|------|------|------');
 
 let nonEmpty = 0, exact = 0, approx = 0, mismatch = 0, shapeBad = 0;
+const carbonMonoxide = GEN.generate(5, 7932, ['co']);
+const exposed = E.create(carbonMonoxide);
+check(exposed.coHb > 0.10 && D.classify(exposed).primaryId === 'co', '高 COHb 的一氧化碳教学病例在入院时应正确识别');
+advance(exposed, 600);
+check(exposed.coHb > 0.10 && D.classify(exposed).primaryId === 'co', '未经治疗且 COHb 持续升高时应继续识别一氧化碳中毒');
+const febrile = E.create(GEN.generate(5, 7932, ['heatstroke']));
+Object.assign(febrile, { infection:0, temp:40, map:58, hr:120, lac:4.0 });
+check(!D.classifyAll(febrile, 0).some(dx => dx.primaryId === 'septicShock'), '感染负荷为零的发热和低灌注不能单独归类为感染性休克');
+
 for (let i = 1; i <= 20; i++) {
   const seed = i * 7919 + 13;
   let C, S0, S1, dx0, dx1;
@@ -167,11 +176,6 @@ for (let i = 1; i <= 20; i++) {
 
   if (!validShape(dx0) || !validShape(dx1)) { shapeBad += 1; check(false, `seed ${seed} 返回结构不完整`); }
   if (dx1.primary) nonEmpty += 1; else check(false, `seed ${seed} 主诊断为空`);
-
-  if (seed === 7932) {
-    check(dx0.primaryId === 'co' && dx1.primaryId === 'co', '显著 COHb 升高应归类为一氧化碳中毒');
-    check(!D.classifyAll(S0, 0).some(dx => dx.primaryId === 'septicShock'), '感染负荷为零的发热和低灌注不能单独归类为感染性休克');
-  }
 
   const expected = expectedOf(C);
   const m = matchOf(dx1.primary, expected);

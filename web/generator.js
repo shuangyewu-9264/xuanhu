@@ -13,7 +13,7 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 17;
+const VERSION = 18;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const SPECIALIST_CASES_VERSION = 9;
@@ -24,22 +24,44 @@ const AMNIOTIC_FLUID_EMBOLISM_VERSION = 14;
 const VARICEAL_BLEEDING_VERSION = 15;
 const VARICEAL_COMPANIONS_VERSION = 16;
 const PEDIATRIC_ADMISSIONS_VERSION = 17;
+const GRADED_CASES_VERSION = 18;
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
 const VARICEAL_BLEEDING = root.VARICEAL_BLEEDING || (typeof module !== 'undefined' && module.exports ? require('./variceal-bleeding.js') : null);
+const INFECTION_CASES = root.INFECTION_CASES || (typeof module !== 'undefined' && module.exports ? require('./infection-cases.js') : null);
+const ENDOCRINE_EMERGENCIES = root.ENDOCRINE_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./endocrine-emergencies.js') : null);
+const MICROBIOLOGY = root.MICROBIOLOGY || (typeof module !== 'undefined' && module.exports ? require('./microbiology.js') : null);
 const specialistCases = [...CARDIAC_EMERGENCIES.modules, ...CORONARY_EMERGENCIES.modules];
 const advancedCaseIds = new Set([
   ...specialistCases.map(module => module.id),
   'aorticDissection', 'aorticDissectionB', 'mtxDelayed', 'digoxinTox', 'warfarinBleed',
   'dabigatranBleed', 'fibrinogenBleed', 'thyroid', 'myxedema', 'tca',
 ]);
+const tertiaryCaseIds = new Set(['aorticDissection', 'aorticDissectionB', 'amnioticFluidEmbolism', 'bacterialMeningitis']);
+const advancedSecondaryCaseIds = new Set([
+  ...[...advancedCaseIds].filter(id => !tertiaryCaseIds.has(id)), 'obstructivePyelonephritis',
+]);
+const basicSecondaryCaseIds = new Set([
+  'highK', 'dka', 'bleed', 'sepsis', 'edema', 'organophosphate', 'htnEmergency', 'hyponatremia', 'pe',
+  'ptx', 'trauma', 'hhs', 'aki', 'tamponade', 'heatstroke', 'liverFailure', 'tbi', 'burn', 'stemi',
+  'seizure', 'spleen', 'ectopic', 'preeclampsia', 'fallTrauma', VARICEAL_BLEEDING.SITE, 'adrenalCrisis',
+  'pyelonephritis', 'communityPneumonia',
+]);
+
+function caseTier(module) {
+  if (tertiaryCaseIds.has(module.id)) return 3;
+  return advancedSecondaryCaseIds.has(module.id) || basicSecondaryCaseIds.has(module.id) ? 2 : 1;
+}
 
 function maximumDifficulty(version = VERSION) {
   return version >= SPECIALIST_DIFFICULTY_VERSION ? 7 : 6;
 }
 
 function minimumDifficulty(module, version = VERSION) {
+  if (version >= GRADED_CASES_VERSION) {
+    return tertiaryCaseIds.has(module.id) || advancedSecondaryCaseIds.has(module.id) ? 7 : 1;
+  }
   return version >= SPECIALIST_CASES_VERSION && advancedCaseIds.has(module.id)
     ? maximumDifficulty(version) : module.minDifficulty ?? 1;
 }
@@ -1286,6 +1308,8 @@ const MODULES = [
   ...specialistCases,
   amnioticFluidEmbolism,
   varicealBleeding,
+  ...INFECTION_CASES.modules,
+  ENDOCRINE_EMERGENCIES.adrenalCrisis,
 ];
 
 /* 主诉只记录促使患者来诊的症状。补充症状、暴露及诱因留给问诊。 */
@@ -1381,6 +1405,27 @@ function fitsEpisode(module, selected, specialistAdmission = false) {
     (a === module.id && ids.has(b)) || (b === module.id && ids.has(a)));
 }
 
+const newInfectionIds = new Set(INFECTION_CASES.modules.map(module => module.id));
+const adrenalInfectionCompanions = new Set(['pyelonephritis', 'communityPneumonia', 'cellulitis', 'influenza']);
+const respiratoryInfectionIds = new Set(['communityPneumonia', 'influenza']);
+const obstructiveInfectionCompanions = new Set(['asthma', 'hypogly']);
+
+function fitsGradedEpisode(module, selected, specialistAdmission = false) {
+  if (!fitsEpisode(module, selected, specialistAdmission)) return false;
+  return selected.every(other => {
+    if (module.id === 'adrenalCrisis') return adrenalInfectionCompanions.has(other.id);
+    if (other.id === 'adrenalCrisis') return adrenalInfectionCompanions.has(module.id);
+    if (!newInfectionIds.has(module.id) && !newInfectionIds.has(other.id)) return true;
+    const [infection, companion] = newInfectionIds.has(module.id) ? [module.id, other.id] : [other.id, module.id];
+    if (infection === 'obstructivePyelonephritis') {
+      return specialistAdmission && obstructiveInfectionCompanions.has(companion);
+    }
+    if (companion === 'dka' || companion === 'hhs') return infection !== 'bacterialMeningitis';
+    if (companion === 'asthma') return respiratoryInfectionIds.has(infection);
+    return companion === 'bph' && infection === 'pyelonephritis';
+  });
+}
+
 /* 有活动性出血或颅内血肿时，肺栓塞更常需要评估导管介入。 */
 const peBleedingCompanions = new Set(['bleed', 'trauma', 'tbi', 'spleen', 'ectopic']);
 const standalone = m => m.standalone || EMERGENCY_CASES.rescueCase(m.id);
@@ -1398,11 +1443,11 @@ const singleCompanionOnly = new Set([
 ]);
 const avoidBronchospasm = new Set(['aorticDissection', 'aorticDissectionB', 'thyroid', 'avnrt']);
 
-function specialistAdmission(main, requested, seed) {
+function specialistAdmission(main, requested, seed, companionLimit = 2) {
   const draw = mulberry32(seed ^ 0x53d27ac1);
   const urgent = singleCompanionOnly.has(main.id) || main.init.avnrtUnstable ||
     (EMERGENCY_CASES.rescueCase(main.id) && !main.init.standardRescueCare);
-  const max = main.init.rhythm === 'pulseless_vt' ? 0 : urgent ? 1 : 2;
+  const max = Math.min(companionLimit, main.init.rhythm === 'pulseless_vt' ? 0 : urgent ? 1 : 2);
   const roll = draw();
   const count = requested ? requested.length : Math.min(max, roll < 0.40 ? 0 : roll < 0.85 ? 1 : 2);
   if (count > max) throw new RangeError('该专科表现的伴病数量超过上限');
@@ -1411,6 +1456,7 @@ function specialistAdmission(main, requested, seed) {
     const demographics = demographicsFor(selected);
     const candidates = MODULES.filter(m => Object.hasOwn(companionPresentations, m.id)
       && !(m.id === 'asthma' && avoidBronchospasm.has(main.id))
+      && (main.id !== 'obstructivePyelonephritis' || obstructiveInfectionCompanions.has(m.id))
       && fitsDemographics(m, demographics) && fitsEpisode(m, selected, true));
     const next = requested ? candidates.find(m => m.id === requested[i]) : candidates[Math.floor(draw() * candidates.length)];
     if (!next) {
@@ -1461,6 +1507,45 @@ function pickWeighted(rnd, arr, n, genVersion, redraw) {
     if (genVersion >= 6 && standalone(out[0])) break;
   }
   return out;
+}
+
+function pickGraded(rnd, pool, n, genVersion, redraw, soloCases) {
+  const selected = [];
+  for (let i = 0; i < n; i++) {
+    const demographics = demographicsFor(selected);
+    const candidates = selected.length ? pool.filter(module =>
+      !standalone(module) && !soloCases.has(module.id) && minimumDifficulty(module, genVersion) === 1 &&
+      (i < 2 || caseTier(module) === 1) && fitsDemographics(module, demographics) &&
+      fitsGradedEpisode(module, selected)) : pool;
+    if (!candidates.length) break;
+    let next = candidates[weightedIndex(rnd, candidates, genVersion, selected)];
+    const keep = reducedCaseFrequency[next.id];
+    if (keep != null && redraw() >= keep) {
+      const alternatives = candidates.filter(module => module !== next);
+      if (alternatives.length) next = alternatives[weightedIndex(redraw, alternatives, genVersion, selected)];
+    }
+    selected.push(next);
+    if (standalone(next) || soloCases.has(next.id) || minimumDifficulty(next, genVersion) > 1 ||
+        (selected.length >= 2 && selected.some(module => caseTier(module) === 2))) break;
+  }
+  return selected;
+}
+
+function requestedGradedCases(ids, eligible, difficulty, count) {
+  const selected = ids.map(id => eligible.find(module => module.id === id));
+  if (selected.some(module => !module)) throw new RangeError('缺少有效的病理模块');
+  if (selected.some(module => minimumDifficulty(module) > difficulty)) throw new RangeError('该病例限难度 7 及以上');
+  const tier = Math.max(...selected.map(caseTier));
+  if (tier === 3 && selected.length > 1) throw new RangeError('该病例仅支持单病种接诊');
+  if (selected.includes(varicealBleeding)) {
+    if (count === 1 && selected.length > 1) throw new RangeError('该病例仅支持单病种接诊');
+    if (selected.length > 2) throw new RangeError('该病例的伴病数量超过上限');
+    return [varicealBleeding];
+  }
+  if (selected.length > (tier === 2 ? Math.min(count, 2) : count)) {
+    throw new RangeError('该病例的病理模块数量超过上限');
+  }
+  return selected;
 }
 
 /* 休克、呼吸抑制和代谢异常的占优方向以同一个患者的初始数据体现。 */
@@ -1715,30 +1800,41 @@ function generateCase(difficulty, seed, only, genVersion) {
   const diff = Math.min(intakeDifficulty, 5);
   const actualSeed = seed == null ? (Date.now() & 0x7fffffff) : seed;
   const rnd = mulberry32(actualSeed);
+  const graded = genVersion >= GRADED_CASES_VERSION;
+  const hypercalcemicRoll = graded && intakeDifficulty >= 5 && mulberry32(actualSeed ^ 0x64340b21)() < 0.18;
+  // 儿科保留 17 版的接诊种子、病种、个体条件与临床表现。
+  if (graded && intakeDifficulty === 7 && !only?.length && mulberry32(actualSeed ^ 0x2819f692)() < 0.15) {
+    const previous = generateCase(intakeDifficulty, actualSeed, null, PEDIATRIC_ADMISSIONS_VERSION);
+    if (previous.pediatricAdmission) {
+      return { ...previous, genVersion, tier: caseTier({ id:previous.cases[0] }), init:{ ...previous.init, genVersion } };
+    }
+  }
 
   /* 难度重排：
      1 普通（原 1–2 合并）  2 重症（原 3–5 合并）
      3 危重 / 4 极危 / 5 噩梦（新增，叠加更多病理、更快恶化、更多基础病） */
   const nMods = diff <= 2 ? 1 : (diff === 3 ? 2 : 3);
-  const severity = 0.75 + diff * 0.06;        // 保留（模块已自带严重度）
   const eligible = MODULES.filter(m => (m.since ?? 1) <= genVersion);
   const afeEligible = genVersion >= AMNIOTIC_FLUID_EMBOLISM_VERSION;
-  const varicealCompanionsEnabled = genVersion >= VARICEAL_COMPANIONS_VERSION && intakeDifficulty === 7;
+  const varicealCompanionsEnabled = graded ? nMods >= 2 : genVersion >= VARICEAL_COMPANIONS_VERSION && intakeDifficulty === 7;
   // 仅重抽命中降频病理的结果，原生成序列仍决定其他病例和患者资料。
   const redraw = genVersion >= CASE_FREQUENCY_VERSION ? mulberry32(actualSeed ^ 0x4955ec62) : null;
   // 专科接诊独立抽签，其余来诊继续使用原病理池与随机序列。
   const specialistDraw = mulberry32(actualSeed ^ 0x4ca2f019);
   const specialistRoll = !only?.length && genVersion >= SPECIALIST_CASES_VERSION && intakeDifficulty >= maxDifficulty
     ? specialistDraw() : 1;
-  const varicealRoll = genVersion >= VARICEAL_BLEEDING_VERSION && intakeDifficulty >= varicealBleeding.minDifficulty &&
+  const varicealRoll = genVersion >= VARICEAL_BLEEDING_VERSION &&
+    (graded || intakeDifficulty >= varicealBleeding.minDifficulty) &&
     mulberry32(actualSeed ^ 0xe3a3546b)() < 0.03;
   const pediatricDraw = mulberry32(actualSeed ^ 0x2819f692);
   // Draw the child's identity ahead of disease selection, while reserving existing specialist admissions.
-  const childCandidate = genVersion >= PEDIATRIC_ADMISSIONS_VERSION && intakeDifficulty === 7 && !only?.length &&
+  const childCandidate = !graded && genVersion >= PEDIATRIC_ADMISSIONS_VERSION && intakeDifficulty === 7 && !only?.length &&
     specialistRoll >= 0.115 && !varicealRoll && pediatricDraw() < 0.15 ? pediatricPatient(pediatricDraw) : null;
   let child = null;
   let primary;
-  if (only?.length) {
+  if (graded && only?.length) {
+    primary = requestedGradedCases(only, eligible, intakeDifficulty, nMods);
+  } else if (only?.length) {
     if (genVersion >= SPECIALIST_CASES_VERSION && intakeDifficulty < maxDifficulty &&
         eligible.some(m => only.includes(m.id) && minimumDifficulty(m, genVersion) === maxDifficulty)) {
       throw new RangeError(`该专科病例限难度 ${maxDifficulty} 及以上`);
@@ -1759,6 +1855,13 @@ function generateCase(difficulty, seed, only, genVersion) {
     primary = [amnioticFluidEmbolism];
   } else if (varicealRoll) {
     primary = [varicealBleeding];
+  } else if (graded) {
+    const pool = eligible.filter(module => module !== amnioticFluidEmbolism && module !== varicealBleeding &&
+      !specialistCases.includes(module) && minimumDifficulty(module, genVersion) <= intakeDifficulty);
+    const soloCases = new Set();
+    if (hypercalcemicRoll) soloCases.add('pancreatitis');
+    if (mulberry32(actualSeed ^ 0x18d77a6c)() < 0.45) soloCases.add('adrenalCrisis');
+    primary = pickGraded(rnd, pool, nMods, genVersion, redraw, soloCases);
   } else {
     const pool = eligible.filter(m => m !== amnioticFluidEmbolism && m !== varicealBleeding && !specialistCases.includes(m)
       && intakeDifficulty >= (m.minDifficulty ?? 1));
@@ -1778,8 +1881,10 @@ function generateCase(difficulty, seed, only, genVersion) {
   }
   const varicealFusion = varicealCompanionsEnabled && primary[0] === varicealBleeding;
   // 明确指定的旧教学组合保留原入院资料，例如三环类与对乙酰氨基酚混合摄入。
-  const specialistFusion = genVersion >= 11 && intakeDifficulty === 7 && primary.some(m => advancedCaseIds.has(m.id))
-    && (!only || primary.every(m => advancedCaseIds.has(m.id) || Object.hasOwn(companionPresentations, m.id)));
+  const isSpecialist = m => advancedCaseIds.has(m.id) || (graded && m.id === 'obstructivePyelonephritis');
+  const specialistFusion = genVersion >= 11 && intakeDifficulty === 7 && primary.some(isSpecialist)
+    && (!graded || primary.every(m => caseTier(m) < 3))
+    && (!only || primary.every(m => isSpecialist(m) || Object.hasOwn(companionPresentations, m.id)));
   const fusion = varicealFusion || specialistFusion;
   let requestedCompanions = null;
   if (varicealFusion && only) {
@@ -1787,9 +1892,9 @@ function generateCase(difficulty, seed, only, genVersion) {
     requestedCompanions = only.filter((id, index) => index !== mainIndex);
   }
   if (specialistFusion) {
-    const specialists = primary.filter(m => advancedCaseIds.has(m.id));
+    const specialists = primary.filter(isSpecialist);
     if (only && specialists.length > 1) throw new RangeError('同一接诊仅支持一个专科主病');
-    if (only) requestedCompanions = primary.filter(m => !advancedCaseIds.has(m.id)).map(m => m.id);
+    if (only) requestedCompanions = primary.filter(m => !isSpecialist(m)).map(m => m.id);
     primary = [specialists[0]];
   }
   if (genVersion >= SPECIALIST_CASES_VERSION && primary.length === 1 && specialistCases.includes(primary[0])) {
@@ -1798,7 +1903,7 @@ function generateCase(difficulty, seed, only, genVersion) {
   if (genVersion >= 6 && !only && primary.length === 1 && EMERGENCY_CASES.rescueCase(primary[0].id) && rnd() < 0.78) {
     primary[0] = EMERGENCY_CASES.standardCareVariant(primary[0]) || primary[0];
   }
-  if (fusion) primary = specialistAdmission(primary[0], requestedCompanions, actualSeed);
+  if (fusion) primary = specialistAdmission(primary[0], requestedCompanions, actualSeed, graded ? 1 : 2);
 
   if (!primary.length) throw new RangeError('缺少有效的病理模块');
   const postpartumAdmission = primary[0] === amnioticFluidEmbolism;
@@ -1811,15 +1916,28 @@ function generateCase(difficulty, seed, only, genVersion) {
   if (!legacy && !primary.every(m => fitsDemographics(m, demographics))) {
     throw new RangeError('指定病理模块的性别或年龄要求冲突');
   }
-  if (unified && !primary.every((m, index) => fitsEpisode(m, primary.slice(0, index), fusion))) {
+  const compatible = graded ? fitsGradedEpisode : fitsEpisode;
+  if (unified && !primary.every((m, index) => compatible(m, primary.slice(0, index), fusion))) {
     throw new RangeError('指定病理模块的入院病情冲突');
   }
   const heatstrokeIndex = primary.findIndex(m => m.id === 'heatstroke');
   const phasedHeatstroke = genVersion >= HEATSTROKE_COURSE_VERSION && heatstrokeIndex >= 0;
   if (phasedHeatstroke) primary[heatstrokeIndex] = heatstrokePresentation(primary[heatstrokeIndex], actualSeed);
-  if (genVersion >= BILIARY_PANCREATITIS_VERSION && intakeDifficulty === 7) {
-    const pancreatitisIndex = primary.findIndex(m => m.id === 'pancreatitis');
-    if (pancreatitisIndex >= 0) primary[pancreatitisIndex] = biliaryPancreatitisPresentation(primary[pancreatitisIndex], actualSeed);
+  const pancreatitisIndex = primary.findIndex(m => m.id === 'pancreatitis');
+  if (pancreatitisIndex >= 0) {
+    const pancreatitis = primary[pancreatitisIndex];
+    if (hypercalcemicRoll && primary.length === 1) {
+      primary[pancreatitisIndex] = ENDOCRINE_EMERGENCIES.hypercalcemiaPresentation(pancreatitis);
+    } else if (genVersion >= BILIARY_PANCREATITIS_VERSION && intakeDifficulty === 7) {
+      primary[pancreatitisIndex] = biliaryPancreatitisPresentation(pancreatitis, actualSeed);
+    }
+  }
+  if (graded) {
+    const adrenalIndex = primary.findIndex(m => m.id === 'adrenalCrisis');
+    if (adrenalIndex >= 0) {
+      const infectionCompanion = primary.some(m => adrenalInfectionCompanions.has(m.id));
+      primary[adrenalIndex] = ENDOCRINE_EMERGENCIES.adrenalPresentation(primary[adrenalIndex], infectionCompanion);
+    }
   }
   const { sexReq, ageLo, ageHi } = demographics;
 
@@ -1953,6 +2071,19 @@ function generateCase(difficulty, seed, only, genVersion) {
   const gastricIngestions = genVersion >= GASTRIC_INGESTION_VERSION ? gastricIngestionsFor(cases, actualSeed) : [];
   if (gastricIngestions.length) init.gastricIngestions = gastricIngestions;
   const admission = makeAdmission(primary, patient, additionalHistory, diabetesType, gastricIngestions);
+  if (graded && !child) {
+    const risk = MICROBIOLOGY?.resistanceHistory?.({
+      caseId:'gen', tags, afTrigger:init.afTrigger, seed:actualSeed, difficulty:intakeDifficulty, age, genVersion,
+    });
+    if (risk) {
+      admission.history.push({
+        moduleId:primary.find(module => module.id === risk.caseId)?.id ?? primary[0].id,
+        minutesBefore:risk.elapsedMinutes,
+        source:risk.source, text:risk.text, section:risk.section ?? 'medications',
+      });
+      admission.history.sort((a, b) => (b.minutesBefore ?? 0) - (a.minutesBefore ?? 0));
+    }
+  }
   // 交接记录和实际带入的留置针共用同一来源，既有会诊码仍按原版本生成。
   const transport = genVersion >= 7 && primary.find(m =>
     postpartumAdmission || varicealAdmission || (child && ['hypogly', 'seizure'].includes(m.id)) ||
@@ -2010,6 +2141,7 @@ function generateCase(difficulty, seed, only, genVersion) {
 
   return {
     id: 'gen', name: names, tags, diff: intakeDifficulty, genVersion,
+    ...(graded ? { tier: Math.max(...primary.map(caseTier)) } : {}),
     ...(child ? { pediatricAdmission: true } : {}),
     age, sex, weight, patient, bloodType: ['A','B','O','AB'][Math.floor(rnd()*4)],
     complaint,
@@ -2041,7 +2173,7 @@ function step(S, dtSec, E) {
   }
 }
 
-const API = { generate, generateVersion, generateLegacy, minimumDifficulty, maximumDifficulty, admissionNarrative, vascularTone, step,
+const API = { generate, generateVersion, generateLegacy, caseTier, minimumDifficulty, maximumDifficulty, admissionNarrative, vascularTone, step,
   biliaryObstructionLoad, MODULES, BASE, VERSION, BILIARY_PANCREATITIS_VERSION };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.CASEGEN = API;

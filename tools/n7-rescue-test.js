@@ -35,6 +35,15 @@ function test(S, id) {
   if (!S.tests[id]) E.orderTest(S, id);
 }
 
+function betaLactamAllergy(S) {
+  const history = intake.init(S);
+  const documented = () => history.known.some(fact => fact.section === 'allergies' && /β-内酰胺|青霉素|头孢/.test(fact.text));
+  if (documented()) return true;
+  if (!history.contacts.records || history.inquiries?.some(item => item.source === 'records' && item.section === 'allergies')) return false;
+  intake.ask(S, 'records', 'allergies');
+  return documented();
+}
+
 function procedure(S, id, risk) {
   if (!E.procedureRetryBlock(S, id, risk)) act(S, id);
 }
@@ -89,7 +98,7 @@ function arrhythmia(S, pressure) {
         if (!fluid || sinceOrder(S, 'nacl') >= (fluid.infusionMinutes + 3) * minute) medicine(S, 'nacl', fluid ? 500 : 1000);
       } else if (S.afTrigger === 'infection' && (S.infection > 0.20 || S.temp > 37.8)) {
         test(S, 'cxr');
-        once(S, hasTrait(S, 'pcn_allergy') ? 'vancomycin' : 'ceftriaxone');
+        once(S, betaLactamAllergy(S) ? 'levofloxacin' : 'ceftriaxone');
         if (S.temp >= 38) once(S, 'acetaminophen');
       } else if (S.hr > 110) {
         const asthma = S.tags.includes('asthma') || hasTrait(S, 'asthma_hx');
@@ -274,7 +283,34 @@ function afeCare(S, { bloodProductsFrom = 0, ecmo = false } = {}) {
   if (S.hb < 83 && sinceOrder(S, 'prbc') >= 20 * minute) medicine(S, 'prbc');
 }
 
+function infectiousEmergency(S) {
+  test(S, 'blood_culture');
+  const betaLactamReaction = betaLactamAllergy(S);
+  if (S.tags.includes('bacterialMeningitis')) {
+    test(S, 'csf_culture');
+    once(S, 'dexamethasone', 10, '静推');
+    if (betaLactamReaction) {
+      once(S, 'chloramphenicol');
+      if (S.patient.age >= 60) once(S, 'co_trimoxazole');
+    } else {
+      once(S, 'ceftriaxone', 2, '静滴');
+      once(S, 'vancomycin');
+      if (S.patient.age >= 60) once(S, 'ampicillin');
+    }
+    return;
+  }
+  test(S, 'urine_culture');
+  test(S, 'renal_us');
+  if (E.testValue(S, 'renal_us')?.upperTractObstruction && S.microbiology.controlledAt == null) act(S, 'ureteral_stent');
+  const renalDrug = betaLactamReaction ? (hasTrait(S, 'long_qt') ? 'co_trimoxazole' : 'levofloxacin') : 'ceftriaxone';
+  once(S, renalDrug, undefined, '静滴');
+  if (lastOrder(S, renalDrug) && sinceOrder(S, renalDrug) >= 45 * minute && S.infection > 0.4) {
+    const alternative = betaLactamReaction ? 'co_trimoxazole' : 'meropenem';
+    if (renalDrug !== alternative) once(S, alternative);
+  }
+}
 const paths = {
+  obstructivePyelonephritis: infectiousEmergency, bacterialMeningitis: infectiousEmergency,
   atrialFibrillationRvr: arrhythmia, avnrt: arrhythmia, completeHeartBlock: arrhythmia, monomorphicVt: arrhythmia,
   nstemi: pci, inferiorRvMi: pci, aorticDissection: dissection, aorticDissectionB: dissection,
   warfarinBleed: bleeding, dabigatranBleed: bleeding, fibrinogenBleed: bleeding,
@@ -402,9 +438,9 @@ function main() {
   console.table(Object.fromEntries([...coverage].map(([id, [single, double, triple]]) => [id, { 单病: single, 双病: double, 三病: triple }])));
   if (naturalSample) {
     assert.ok([...coverage.values()].some(counts => counts[1] > 0), '缺少自然生成的双病病例');
-    assert.ok([...coverage.values()].some(counts => counts[2] > 0), '缺少自然生成的三病病例');
+    assert.ok(specs.every(spec => spec.cases.length <= (spec.tier === 3 ? 1 : spec.tier === 2 ? 2 : 3)), '病种组合超限');
     for (const id of primaryIds) {
-      if (id === afeId || id === 'varicealBleed') assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的单病病例 ${id}`);
+      if (specs.some(spec => spec.cases[0] === id && spec.tier === 3) || id === 'varicealBleed') assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的单病病例 ${id}`);
       else assert.ok(coverage.get(id)?.[1] > 0, `缺少自然生成的混合病例 ${id}`);
     }
     for (const id of pediatricIds) assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的儿科单病病例 ${id}`);
@@ -422,4 +458,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { rescue, sampleNaturalCases, afeCare, varicealCare };
+module.exports = { rescue, sampleNaturalCases, afeCare, varicealCare, infectiousEmergency };

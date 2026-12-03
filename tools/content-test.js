@@ -20,6 +20,7 @@ const A = require('../prototype/achievements.js');
 const share = require('../prototype/share.js');
 const emergency = require('../prototype/emergency-cases.js');
 const { drive: manageArrhythmia } = require('./cardiac-emergencies-test.js');
+const { varicealCare, infectiousEmergency } = require('./n7-rescue-test.js');
 require('../prototype/diagnosis.js');
 
 const DT = 10;              // 每步 10 秒
@@ -81,6 +82,21 @@ function coronaryCare(S) {
   if (!S.reperfused && !coronary.pciBlocker(S) && (!previous || S.t - previous.t >= 600)) E.ACTIONS.pci.apply(S);
 }
 
+function giveOnce(S, id, dose, route) {
+  if (!S.given.some(order => order.id === id)) E.give(S, id, dose, route);
+}
+
+function testOnce(S, id) {
+  if (!S.tests[id]) E.orderTest(S, id);
+}
+
+function treatInfectiousEmergency(S) {
+  if (!E.accessState(S).available && !E.accessState(S).attempt) E.startAccess(S, 'piv');
+  infectiousEmergency(S);
+  if (bp(S).map < 65) giveOnce(S, 'nacl', 500, '静滴');
+  norepiSupport(S, 65, 75, 6);
+}
+
 const TREAT = {
   atrialFibrillationRvr: manageArrhythmia,
   avnrt: manageArrhythmia,
@@ -88,7 +104,43 @@ const TREAT = {
   monomorphicVt: manageArrhythmia,
   nstemi: coronaryCare,
   inferiorRvMi: coronaryCare,
-  varicealBleed: require('./n7-rescue-test.js').varicealCare,
+  varicealBleed: varicealCare,
+  cystitis(S) {
+    testOnce(S, 'urinalysis');
+    giveOnce(S, 'nitrofurantoin', 100, '口服');
+  },
+  pyelonephritis(S) {
+    testOnce(S, 'urine_culture');
+    giveOnce(S, 'ceftriaxone', 2, '静滴');
+  },
+  communityPneumonia(S) {
+    testOnce(S, 'cxr');
+    giveOnce(S, 'ceftriaxone', 2, '静滴');
+    if (!S.o2 && E.roomAirSaturation(S) < 92) E.ACTIONS.oxygen.apply(S);
+    else if (S.o2 && E.roomAirSaturation(S) >= 94) E.ACTIONS.oxygen_off.apply(S);
+  },
+  cellulitis(S) {
+    if (!E.reports(S, 'skin').length) E.examine(S, 'skin');
+    giveOnce(S, 'cephalexin', 500, '口服');
+  },
+  skinAbscess(S) {
+    if (S.microbiology.controlledAt == null) {
+      E.examine(S, 'skin');
+      E.ACTIONS.abscess_drainage.apply(S);
+    }
+    testOnce(S, 'pus_culture');
+  },
+  influenza(S) {
+    testOnce(S, 'influenza_pcr');
+    giveOnce(S, 'oseltamivir', 75, '口服');
+  },
+  obstructivePyelonephritis: treatInfectiousEmergency,
+  bacterialMeningitis: treatInfectiousEmergency,
+  adrenalCrisis(S) {
+    giveOnce(S, 'hydrocortisone', 100, '肌注');
+    giveOnce(S, 'nacl', 1500, '静滴');
+    if (S.glu < 3.8) giveOnce(S, 'dextrose50', 25, '静推');
+  },
   warfarinBleed(S) {
     if (S.standardRescueCare) {
       if (!S.given?.some(o => o.id === 'vitamin_k')) E.give(S, 'vitamin_k');
@@ -970,6 +1022,7 @@ if (require.main === module) {
   const noDeathQuota = new Set([
     'hyponatremia', 'myxedema', 'dka', 'hypogly', 'apap', 'htnEmergency', 'hhs', 'co',
     'heatstroke', 'liverFailure', 'burn', 'seizure', 'preeclampsia', 'mtxDelayed',
+    'cystitis', 'pyelonephritis', 'communityPneumonia', 'cellulitis', 'skinAbscess', 'influenza',
   ]);
 
   for (const m of MODS) {

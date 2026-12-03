@@ -26,6 +26,10 @@ const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'un
 const VARICEAL_BLEEDING = root.VARICEAL_BLEEDING || (typeof module !== 'undefined' && module.exports ? require('./variceal-bleeding.js') : null);
 const isArrest = CARDIAC_EMERGENCIES?.isArrest ?? (S => S.rhythm !== 'sinus');
 const hasPulse = S => !isArrest(S);
+const MICRO = root.MICROBIOLOGY || (typeof module !== 'undefined' && module.exports ? require('./microbiology.js') : null);
+const CULTURES = root.CLINICAL_CULTURES || (typeof module !== 'undefined' && module.exports ? require('./clinical-cultures.js') : null);
+const ENDOCRINE = root.ENDOCRINE_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./endocrine-emergencies.js') : null);
+const INFECTIONS = root.INFECTION_CASES || (typeof module !== 'undefined' && module.exports ? require('./infection-cases.js') : null);
 const VASCULAR = root.VascularAccess || (typeof module !== 'undefined' && module.exports ? require('./vascular-access.js') : null);
 const PATIENT_TRAITS = root.TRAITS || (typeof module !== 'undefined' && module.exports ? require('./traits.js') : null);
 const { EXAMS, EXAM_GROUPS, TESTS, TEST_GROUPS } = DIAGNOSTICS;
@@ -689,7 +693,32 @@ function treatVaricealBleed(S, id) {
   S.log.push(['操作', `${action.name}成功，治疗部位未见继续出血`, 'good', S.t, report.id]);
 }
 
+function infectionProcedure(name, control, evidence, cost) {
+  return { name, cost, desc: control === 'abscess_drainage' ? '根据局部波动感或超声脓腔引流，可留脓液培养。' : '床旁泌尿系超声证实上尿路梗阻后，减压引流并继续抗菌和复苏。',
+    apply(S) {
+      if (!S.running || !hasPulse(S)) { S.log.push(['操作', '需先处理心搏骤停', 'warn', S.t]); return; }
+      if (S.microbiology?.sourceControl === control && S.microbiology.controlledAt != null) {
+        S.log.push(['操作', '本次病灶已完成引流，请复查', 'info', S.t]); return;
+      }
+      if (knownResults(S)[evidence]?.value !== 1 || !MICRO.completeSourceControl(S, control)) {
+        const reason = control === 'abscess_drainage' ? '请先通过查体或超声确认可引流的脓腔' : '请先检查上尿路有无梗阻';
+        S.log.push(['操作', reason, 'info', S.t]); return;
+      }
+      if (control === 'abscess_drainage') {
+        S.abscessSampleAvailable = true;
+        S.abscessSpecimen = CULTURES.makeOrder(S, 'pus_culture');
+      }
+      chargeProcedure(S, cost, true);
+      const value = control === 'abscess_drainage' ? '脓腔已引流，已留取脓液供送检' : '梗阻侧上尿路已减压，复查尿量及循环灌注';
+      const report = appendReport(S, { type: control, kind: 'procedure', name, sampledAt: S.t, reportedAt: S.t, rows: [{ label: '处置所见', value }] });
+      S.log.push(['操作', name + ' · ' + value, 'good', S.t, report.id]);
+    }
+  };
+}
 const ACTIONS = {
+  abscess_drainage: infectionProcedure('脓肿切开引流', 'abscess_drainage', 'drainableAbscess', 260),
+  ureteral_stent: infectionProcedure('输尿管支架引流', 'urinary_decompression', 'upperTractObstruction', 1700),
+  nephrostomy: infectionProcedure('经皮肾造瘘引流', 'urinary_decompression', 'upperTractObstruction', 1600),
   ...EMERGENCY_CASES?.actions({ setBleedingRate, resolveProcedure }),
   ...CARDIAC_EMERGENCIES?.actions({ hasPulse, bp, restoreSinusRhythm, refreshCardiacCirculation, updateCirculation,
     allowsRiskyActions, deductActionScore }),
@@ -1373,6 +1402,7 @@ function create(caseId, identity = IDENTITY) {
   if (C.init?.companionHypoglycemia) S.glu = C.init.glu;
   S.tags = C.tags || ({ hyperkalemia: ['highK'], dka: ['dka'], bleed: ['bleed'],
                         sepsis: ['sepsis'], opioid: ['opioid'] }[C.id] || []);
+  MICRO.initialize(S);
   if (hasAmnioticFluidEmbolism(S)) advanceAfePulmonaryLoad(S);
   /* 红细胞质量由初始 Hb 反推：之后 hb = rbcMass / vol（失血先丢全血、补液才稀释） */
   S.rbcMass = Math.max(20, S.hb * S.vol);
@@ -1427,6 +1457,8 @@ function create(caseId, identity = IDENTITY) {
     trackAkiObservation(S);
   }
   S._naPrev = S.na;
+  CULTURES.clinicOrder(S);
+  if (S.tests.urine_culture) pollTests(S);
   return S;
 }
 
@@ -2503,7 +2535,7 @@ function trackAfeObservation(S) {
 // Keep consumptive coagulopathy separate from anticoagulant activity and underlying liver disease.
 function advanceDic(S, dtMin) {
   const shock = clamp((58 - S.map) / 23, 0, 1);
-  const infection = clamp(((S.infection || 0) - 0.65) / 0.3, 0, 1);
+  const infection = clamp((systemicInfectionLoad(S) - 0.65) / 0.3, 0, 1);
   const heat = clamp((S.temp - 40.2) / 1.4, 0, 1);
   const inflammation = S.tags?.includes('pancreatitis') ? clamp(((S.lac || 0) - 4) / 6, 0, 1) : 0;
   const systemicInfection = S.tags?.includes('sepsis') ? 0.72 : 0.4;
@@ -3013,12 +3045,16 @@ function applyAdverseEffects(S, exposures, changes, minutes) {
   advanceDrugSeizure(S, seizureDrive, minutes);
 }
 
+function systemicInfectionLoad(S) {
+  return (S.infection || 0) * MICRO.systemicMultiplier(S);
+}
+
 function ketoneProduction(S, insulinEffect) {
   // 胰岛素储备不足时，感染或低灌注等应激可进一步驱动脂解。血糖本身不驱动产酮。
   const reserve = S.insulinBase ?? 0.9;
   const relativeDeficit = clamp((0.75 - reserve) / 0.4, 0, 1);
   const absoluteDeficit = clamp((0.35 - reserve) / 0.3, 0, 1);
-  const stress = Math.max(clamp(S.infection || 0, 0, 1), clamp((70 - (S.map ?? 85)) / 25, 0, 1));
+  const stress = Math.max(clamp(systemicInfectionLoad(S), 0, 1), clamp((70 - (S.map ?? 85)) / 25, 0, 1));
   const secondary = KETONE_PRODUCTION_REFERENCE * Math.max(absoluteDeficit, relativeDeficit * stress);
   const drive = Math.max(S.ketoneProd || 0, secondary);
   return drive * (1 - 0.90 * clamp(insulinEffect + (S.insulinLoad || 0) * 0.5, 0, 1));
@@ -3080,7 +3116,7 @@ function give(S, drugId, dose, route, bill = true) {
       if (guide.route === '骨内推注' && !hasIntraosseousAccess(S)) return null;
       if (selectedRoute.pumpHalfLife) return changePump(S, s, selectedRoute, d);
       const timedRoute = selectedRoute.infusionMinutes || selectedRoute.infusionMinutesPerUnit;
-      const infusionMinutes = timedRoute ? SUB.infusionMinutesFor(selectedRoute, d) : undefined;
+      const infusionMinutes = timedRoute ? ENDOCRINE.adjustInfusionMinutes(S, s.id, SUB.infusionMinutesFor(selectedRoute, d)) : undefined;
       if (timedRoute && (!(infusionMinutes > 0) || !Number.isFinite(infusionMinutes))) return null;
       const cost = bill ? drugPrice(s, d, S.patient) : 0;
       chargeSubstance(S, s, cost);
@@ -3295,6 +3331,7 @@ function medicationDoseGuide(S, id, route, dose) {
     else if (selected.arrestOnly && !isArrest(S)) unavailableReason = '此途径用于心搏骤停';
   }
   const amount = dose ?? referenceDose;
+  if (S && !unavailableReason) unavailableReason = ENDOCRINE.medicationIssue(S, id, routeName, amount) || null;
   const perKg = pediatricDose?.perKg ?? (perKgInput ? referenceDose : null);
   const minDose = pediatricDose && referenceDose ? Number((referenceDose / 100).toPrecision(12)) : null;
   return {
@@ -3302,7 +3339,7 @@ function medicationDoseGuide(S, id, route, dose) {
     dose: amount, total: perKgInput ? amount * weightKg : amount, totalUnit, weightKg, weightBasis,
     perKg, perKgUnit: perKg == null ? null : perKgInput ? unit : `${unit}/kg`,
     minDose, maxDose, maxTotalDose: maxDose == null ? null : perKgInput ? maxDose * weightKg : maxDose,
-    protocolMaxDose, regimen, indication: MEDICATION_INDICATIONS[regimen],
+    protocolMaxDose, regimen, indication: MEDICATION_INDICATIONS[regimen] || (S && ENDOCRINE.medicationAdvice(S, id)),
     pediatricAdapted: Boolean(pediatricDose),
     adultCatalogDose: pediatric && !pediatricDose && !perKgInput && drug?.kind === 'drug',
     preferred: preferredRoute === selected?.r, unavailableReason,
@@ -3496,7 +3533,7 @@ function finishDelivery(S) {
 function lactateRates(S) {
   const oxygenDebt = clamp(1 - S.do2 / Math.max(120, S.do2Crit), 0, 1.8);
   const production = 0.015 + (S.lactProd ?? 0.015) + 0.30 * oxygenDebt
-                   + 0.10 * (S.infection || 0) + 0.30 * (S.seizure || 0);
+                   + 0.10 * systemicInfectionLoad(S) + 0.30 * (S.seizure || 0);
   const liverFunction = 1 - clamp(S.hepatotox || 0, 0, 1);
   // 保留肝外清除，肝清除随当前肝功能和氧输送恢复。
   const hepaticFraction = 0.75 * liverFunction * (1 - 0.5 * oxygenDebt);
@@ -3791,8 +3828,10 @@ function advancePhysiology(S, dtSec) {
           // 止惊效应随已送达剂量累积，避免把完整负荷量算成瞬时静推。
           const continuousEffect = key === 'seizure' || (p.doseEffectsOnDelivery && key === 'infection') ||
             root.SUBSTANCES?.isRescueInfusionEffect?.(key);
-          const fraction = p.doseEffectsOnDelivery && DELIVERY_EFFECTS.has(key) ? delivered : continuousEffect ? supplied : released;
-          const delta = effects[key] * p.scale * fraction;
+          const infectionEffect = key === 'infection' && effects[key] < 0 && S.microbiology;
+          const fraction = infectionEffect ? 0.55 * supplied + 0.45 * released
+            : p.doseEffectsOnDelivery && DELIVERY_EFFECTS.has(key) ? delivered : continuousEffect ? supplied : released;
+          const delta = effects[key] * p.scale * fraction * (infectionEffect ? MICRO.treatmentMultiplier(S, p.id, p.route) : 1);
           if (key === 'coag' && (p.id === 'ffp' || p.id === 'c_plasma')) {
             S.plasmaFactorSupport = Math.min(1, (S.plasmaFactorSupport || 0) + delta);
           } else applyDelta(S, key, delta);
@@ -3872,7 +3911,8 @@ function advancePhysiology(S, dtSec) {
         /* 外源激素：按平台浓度在 30 分钟内累积到设定强度，之后维持（不是一次性注入） */
         applyDelta(S, key, effects[key] * p.scale * cMod * dtMin / 30);
       } else {
-        const delta = effects[key] * p.scale * released;
+        const coverage = key === 'infection' && effects[key] < 0 ? MICRO.treatmentMultiplier(S, p.id, p.route) : 1;
+        const delta = effects[key] * p.scale * released * coverage;
         if (key === 'coag' && p.id === 'clopidogrel') clopidogrelDelta += delta;
         else if (key === 'k' && delta < 0 && effects.uo > 0) applyDelta(S, 'k', delta * renalDiureticCapacity(S));
         else applyDelta(S, key, delta);
@@ -4118,7 +4158,7 @@ function advancePhysiology(S, dtSec) {
   if (!S.vent) updateOxygenSupply(S);
   /* 根据当前各病理负荷估算死腔，肺水回落时有效肺泡通气随之恢复。 */
   const vdvtEff = effectiveDeadSpace(S);
-  S.vco2 = (200 * (1 + 0.22 * (S.infection || 0)) + 9 * Math.max(0, S.temp - 37)) * metabolicRate * (body?.ventilation ?? 1);
+  S.vco2 = (200 * (1 + 0.22 * systemicInfectionLoad(S)) + 9 * Math.max(0, S.temp - 37)) * metabolicRate * (body?.ventilation ?? 1);
   const airwayVolumeFactor = 1 - 0.38 * (S.airwayResistance || 0);
   let tidalVolume = S.vt;
   if (S.vent) {
@@ -4227,7 +4267,8 @@ function advancePhysiology(S, dtSec) {
   const vasoNet = (S.mod.svr || 0);
   const pressorGain = clamp(1 + (vasoNet - 0.55 * metabolic.acid * Math.max(0, vasoNet)) / 16, 0.30, 3.6);
   const toneTarget = clamp(17.5 * baro * (0.45 + 0.55 * reserve) * pressorGain + 1.5 * stimulus
-      - (S.infection || 0) * 11.0
+      - systemicInfectionLoad(S) * 11.0
+      + (S.adrenalSvrDrive || 0)
       - (S.hepatotox || 0) * 6.0 * (1 - tpeBurdenRelief)  // 肝衰竭所致的血管扩张
       - 6.0 * metabolic.heat
       - 4.0 * (S.afePulmonaryLoad || 0)
@@ -4328,12 +4369,13 @@ function advancePhysiology(S, dtSec) {
     S.infectionExposure -= absorbed;
     S.infection = clamp(S.infection + absorbed, 0, 1);
   }
-  if (S.infection > 0) {
+  if (!MICRO.progressInfection(S, dtMin) && S.infection > 0) {
     const recovery = exposure > 1e-5 ? -S.infection / 140 : -0.004;
     const progression = S.infection > 0.2 ? 0.0030 * (2 - (S.immunity || 1)) : recovery;
     S.infection = clamp(S.infection + progression * dtMin, 0, 1);
   }
-  if (S.tags.includes('sepsis')) {
+  ENDOCRINE.advanceCalcium(S, dtMin, { infusionProgress });
+  if (S.microbiology?.siteId === 'lung' || S.tags.includes('sepsis')) {
     /* 肺实质影像的变化慢于感染和生命体征的变化。 */
     const infiltrate = pulmonaryInfiltrate(S);
     S.pulmonaryInfiltrate = lerp(infiltrate, S.infection, 1 - Math.exp(-dtMin / (7 * 1440)));
@@ -4342,7 +4384,7 @@ function advancePhysiology(S, dtSec) {
   {
     const target = 0.3
       + Math.max(0, (S.coag || 1) - 1.02) * 60
-      + (S.infection || 0) * 3.5 + (S.dicBurden || 0) * 9
+      + systemicInfectionLoad(S) * 3.5 + (S.dicBurden || 0) * 9
       + (S.bleedStopped ? 1.2 : 0)
       + (S.delivered ? 0.8 : 0)
       + (S.vent ? 0.5 : 0);
@@ -4350,7 +4392,7 @@ function advancePhysiology(S, dtSec) {
     S.ddimer = clamp(S.ddimer, 0.1, 20);
   }
 
-  const fever = Math.max(0, (S.infection || 0) * 3 - feverReduction);
+  const fever = Math.max(0, (S.infection || 0) * MICRO.feverMultiplier(S) * 3 - feverReduction);
   const seizureHeat = (S.seizure || 0) > 0.2 ? clamp(S.seizure * 0.55, 0, 0.95) : 0;
   const heatDrive = (S.tempDrive || 0) + (S.heatstrokeDrive || 0) + (S.thyroidHeatDrive || 0) + seizureHeat;
   let tempT = 36.6 + fever + 4.6 * (heatDrive + (S.flushDrive || 0)) + 0.25 * (S.cycleLuteal || 0)
@@ -4408,7 +4450,7 @@ function advancePhysiology(S, dtSec) {
     S.coHb *= Math.exp(-clearance * clamp(alveolarVentilation / 4, 0, 1) * dtMin);
   }
   updateCirculation(S);
-  S.vo2 = (250 * (1 + 0.20 * (S.infection || 0)) + 12 * Math.max(0, S.temp - 37)
+  S.vo2 = (250 * (1 + 0.20 * systemicInfectionLoad(S)) + 12 * Math.max(0, S.temp - 37)
         + (env.exercise ? 150 : 0)) * metabolicRate * (body?.flow ?? 1);
   S.do2Crit = 300 * (S.vo2 / 250);
   /* ---------- 15. 乳酸与酸碱 ---------- */
@@ -4687,7 +4729,7 @@ function deathUnderlyingCause(S, mechanism) {
     }
   }
   if (S.tamponade > 0.35) return '心脏压塞';
-  if ((S.infection || 0) > 0.5 && S.map < 45) return '感染性休克';
+  if (systemicInfectionLoad(S) > 0.5 && S.map < 45) return '感染性休克';
   if (S.vol < 3.2 * (S.bodyPhysiology?.volume ?? 1)) return S.bleedRate > 0 && !S.bleedStopped ? '失血性休克' : '低血容量性休克';
   if (S.hepatotox >= 0.95 && S.coag < 0.35 && S.map < 45) return '暴发性肝衰竭';
   if (obstructivePulmonaryEmbolism(S) && (mechanism === 'shock' || S.map < 45)) return '急性肺栓塞';
@@ -5627,7 +5669,7 @@ function auscultate(S) {
   const result = lungFindings(S);
   S.lungExam = { latest: result, previous: S.lungExam?.latest ?? null };
   const report = appendReport(S, { type: 'lungs', kind: 'exam', name: EXAMS.lungs.name,
-    rows: lungRows(result), sampledAt: S.t, reportedAt: S.t });
+    rows: [...lungRows(result), ...INFECTIONS.bedsideFindings(S, 'lungs')], sampledAt: S.t, reportedAt: S.t });
   S.log.push([fmt(S.t), `双肺听诊 · 左肺${result.left}；右肺${result.right}`, 'info', S.t, report.id]);
   return result;
 }
@@ -5677,8 +5719,7 @@ function chestXrayFindings(S) {
   else if (S.tensionPTX >= 0.65) pleuralFindings = '左侧胸腔积气，左肺明显受压。';
   else if (S.tensionPTX >= 0.20) pleuralFindings = '左侧胸腔积气，左肺部分受压。';
   else if (S.tensionPTX > 0) pleuralFindings = '左侧少量胸腔积气。';
-  /* 当前感染性休克模块的已建模感染源在肺部。 */
-  const lungInfectionCase = S.tags?.includes('sepsis') || S.afTrigger === 'infection';
+  const lungInfectionCase = S.microbiology?.siteId === 'lung' || S.tags?.includes('sepsis') || S.afTrigger === 'infection';
   const parenchymalFindings = lungInfectionCase && pulmonaryInfiltrate(S) >= 0.35
     ? '肺野可见局灶斑片状实变影，需结合感染线索。' : '未见明确局灶实变影。';
   return lungWaterFindings(S.lungWater) + pleuralFindings + parenchymalFindings;
@@ -5838,6 +5879,20 @@ function orderTest(S, id) {
   const current = S.tests[id];
   if (current && !current.done) return current.readyAt;
   if ((T.visible && !T.visible(S)) || (T.canOrder && !T.canOrder(S))) return null;
+  if (T.staged) {
+    const order = id === 'pus_culture' && S.abscessSpecimen ? S.abscessSpecimen : CULTURES.makeOrder(S, id);
+    if (id === 'pus_culture') {
+      const transport = Math.max(0, S.t - order.sampledAt);
+      order.stages.forEach(stage => { stage.at += transport; });
+      order.readyAt = order.stages[0].at;
+      S.abscessSampleAvailable = false;
+      delete S.abscessSpecimen;
+    }
+    S.tests[id] = order;
+    S.cost += T.cost;
+    S.log.push([fmt(S.t), T.name + '已送检，等待分阶段回报', 'info', S.t, null, true]);
+    return order.readyAt;
+  }
   const readyAt = S.t + T.min * 60;
   const sample = id === 'cxr' ? Object.freeze({ sampledAt: S.t, findings: chestXrayFindings(S) }) : testSample(S, id);
   S.cost += T.cost;
@@ -5849,6 +5904,13 @@ function orderTest(S, id) {
 function pollTests(S) {
   for (const [id, order] of Object.entries(S.tests)) {
     if (order.done || S.t < order.readyAt || !Object.hasOwn(TESTS, id)) continue;
+    if (TESTS[id].staged && order.stages) {
+      CULTURES.release(order, id, S.t, (data, urgent) => {
+        const report = appendReport(S, data);
+        S.log.push([fmt(data.reportedAt), report.name, urgent ? 'crit' : 'good', data.reportedAt, report.id]);
+      });
+      continue;
+    }
     let reportId;
     if (id === 'cxr') {
       if (!S.xrayReports?.length) restoreChestXrayReports(S);

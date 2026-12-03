@@ -37,6 +37,42 @@ const dialysisForPotassium = S => S.k >= 6.5 || (S.k >= 5.5 && S.cr >= 300 && S.
 
 /* ---------- 各病例的规则 ---------- */
 const RULES = {
+  cystitis: [
+    { id:'urine', when:S => !S.tests.urinalysis, c:'有排尿刺激症状', d:'先判断下尿路病变', s:'查尿常规，补问有无发热、寒战和腰痛' },
+    { id:'review', when:S => S.infection > 0.15, c:'排尿症状仍明显', d:'按感染部位选择经验治疗', s:'结合既往过敏、口服耐受和局部症状复评疗效' },
+  ],
+  pyelonephritis: [
+    { id:'specimen', when:S => !S.tests.urine_culture, c:'发热伴腰痛', d:'评估肋脊角并留尿培养', s:'送尿培养后尽早按病情开始覆盖肾组织的经验治疗' },
+    { id:'obstruction', when:S => S.infection > 0.35 && !S.tests.renal_us, c:'需关注灌注和上尿路梗阻', d:'复测血压、尿量和肾功能', s:'有结石病史或持续恶化时加做泌尿系超声' },
+  ],
+  communityPneumonia: [
+    { id:'localize', when:S => !S.tests.cxr, c:'发热伴咳嗽或气促', d:'评估氧合和肺部病变', s:'听诊双肺、测血氧并查胸片' },
+    { id:'respiration', when:S => S.infection > 0.3, c:'肺部感染仍需治疗', d:'按严重度开始经验治疗', s:'严重时留取合适标本，同步支持氧合并复评呼吸做功' },
+  ],
+  cellulitis: [
+    { id:'exam', when:S => !S.diagnosticReports?.some(r => r.type === 'skin'), c:'局部皮肤红肿疼痛', d:'查看病变边界和波动感', s:'查体记录范围，必要时用软组织超声找脓腔' },
+    { id:'review', when:S => S.infection > 0.18, c:'局部炎症需要复评', d:'结合全身表现选择经验治疗', s:'比较红肿、疼痛和体温的变化' },
+  ],
+  skinAbscess: [
+    { id:'exam', when:S => S.microbiology?.controlledAt == null, c:'局灶肿痛', d:'查体或超声寻找脓腔', s:'确认有波动感或局限脓腔时切开引流，留脓液送检' },
+    { id:'review', when:S => S.infection > 0.15, c:'需要复查病灶与全身情况', d:'评估是否需要联合抗菌治疗', s:'结合体温、循环及引流后局部表现判断' },
+  ],
+  influenza: [
+    { id:'respTest', when:S => !S.tests.influenza_pcr, c:'发热、干咳伴肌痛', d:'补问发病时间和接触史', s:'送呼吸道流感核酸，同时评估氧合及重症风险' },
+    { id:'antiviral', when:S => S.infection > 0.25, c:'全身症状仍明显', d:'评估抗病毒治疗指征', s:'结合病程及风险决定抗病毒治疗，继续监测呼吸和水分摄入' },
+  ],
+  obstructivePyelonephritis: [
+    { id:'image', when:S => !S.tests.renal_us, c:'腰绞痛后出现寒战发热', d:'警惕感染合并尿路梗阻', s:'尽早抗菌和支持循环，同时用泌尿系超声检查梗阻' },
+    { id:'drain', when:S => S.microbiology?.controlledAt == null, c:'梗阻性病灶要解除', d:'评估引流指征', s:'确认上尿路梗阻后选支架或肾造瘘引流，复查灌注与尿量' },
+  ],
+  bacterialMeningitis: [
+    { id:'earlyCare', when:S => S.infection > 0.30, c:'发热伴神经系统表现', d:'结合体征尽早经验治疗', s:'留血培养，评估意识、氧合和循环，及时开始静脉经验治疗' },
+    { id:'csf', when:S => !S.tests.csf_culture, c:'需要判断脑脊液检查时机', d:'先评估腰穿安全性', s:'安全时送脑脊液常规与培养，病情不稳时优先救治' },
+  ],
+  adrenalCrisis: [
+    { id:'replacement', when:S => S.adrenalDeficit > 0.35, c:'低血压伴激素使用史', d:'考虑应激激素替代', s:'及时给予氢化可的松，同时补充等渗液体' },
+    { id:'metabolic', when:S => S.glu < 4 || S.na < 130 || S.k > 5.5, c:'血糖和电解质可能影响意识或心律', d:'查血糖、钠钾并处理异常', s:'低血糖立即补糖，持续复测并寻找诱因' },
+  ],
   highK: [
     { id:'ca', when: S => S.k >= 6.3 && S.t > S.caProtectUntil,
       c:'血钾已到危急值，心肌随时可能出问题',

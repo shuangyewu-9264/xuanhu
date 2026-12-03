@@ -5,6 +5,10 @@
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const ECG = root.LIFE_ECG || (typeof module !== 'undefined' && module.exports ? require('./ecg.js') : null);
 
+const CULTURES = root.CLINICAL_CULTURES || (typeof module !== 'undefined' && module.exports ? require('./clinical-cultures.js') : null);
+const INFECTIONS = root.INFECTION_CASES || (typeof module !== 'undefined' && module.exports ? require('./infection-cases.js') : null);
+const ENDOCRINE = root.ENDOCRINE_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./endocrine-emergencies.js') : null);
+
 const EXAM_GROUPS = [
   { id: 'neuro', name: '意识与神经' },
   { id: 'resp', name: '气道与呼吸' },
@@ -15,6 +19,7 @@ const EXAM_GROUPS = [
 const TEST_GROUPS = [
   { id: 'urgent', name: '快速床旁检查' },
   { id: 'blood', name: '常规化验' },
+  { id: 'micro', name: '微生物与培养' },
   { id: 'targeted', name: '定向化验' },
   { id: 'imaging', name: '影像与超声' },
   { id: 'endoscopy', name: '内镜检查' },
@@ -52,6 +57,12 @@ function biliaryWorkupVisible(S) {
 }
 
 const TESTS = {
+  ...CULTURES.tests,
+  urinalysis: { group: 'urgent', name: '尿常规', cost: 25, min: 5, fields: [], desc: '检查尿白细胞、亚硝酸盐和潜血，结合泌尿系症状判断。' },
+  influenza_pcr: { group: 'micro', name: '呼吸道流感 A／B 核酸（快速）', cost: 115, min: 35, fields: [], desc: '鼻咽标本分别报告甲型和乙型流感病毒。' },
+  renal_us: { group: 'imaging', name: '床旁泌尿系超声', cost: 110, min: 8, fields: ['upperTractObstruction'], desc: '观察肾盂、上尿路有无扩张及梗阻线索。' },
+  soft_tissue_us: { group: 'imaging', name: '软组织超声', cost: 85, min: 6, fields: ['drainableAbscess'], desc: '评估红肿处皮下水肿和可引流的液性暗区。' },
+  total_calcium: { group: 'blood', name: '血清总钙与白蛋白', cost: 45, min: 12, fields: ['totalCalcium', 'albumin'], desc: '同时测定总钙与白蛋白；床旁离子钙单独测量。' },
   penicillin_skin: { group: 'targeted', medicationOnly: true, name: '青霉素皮试', min: 20, cost: 10,
     fields: ['penicillinSkinPositive'], canOrder: S => !S.tests?.penicillin_skin && !penicillinSkinTestBlocker(S), unavailable: penicillinSkinTestBlocker },
   glucose: { group: 'urgent', name: '指尖血糖', min: 1, cost: 10, fields: ['glu'], desc: '快速筛查血糖异常，可复测变化。' },
@@ -319,6 +330,9 @@ function bedside(S, type, E) {
       rows = [valueRow('temp', values.temp)];
       break;
   }
+  const infectiousFindings = INFECTIONS.bedsideFindings(S, type);
+  rows.push(...infectiousFindings);
+  if (infectiousFindings.some(item => item.value.includes('中心波动感'))) values.drainableAbscess = 1;
   return { values, rows };
 }
 
@@ -473,6 +487,22 @@ function troponinReading(S) {
 }
 
 function targetedSample(S, type, sample, E) {
+  if (type === 'total_calcium') {
+    sample.totalCalcium = rounded(ENDOCRINE.totalCalcium(S), 2);
+    sample.albumin = rounded(S.albumin ?? 40, 1);
+    return [row('血清总钙', sample.totalCalcium + ' mmol/L', sample.totalCalcium > 2.6 ? '偏高' : sample.totalCalcium < 2.15 ? '偏低' : null),
+      row('白蛋白', sample.albumin + ' g/L'), row('复核', '总钙受白蛋白影响，可结合单独测得的离子钙解读。')];
+  }
+  if (type === 'urinalysis') {
+    const urinary = ['kidney','bladder'].includes(S.microbiology?.siteId) && S.infection > 0.12;
+    return [row('白细胞／白细胞酯酶', urinary ? '明显增多／阳性' : '未见明显异常', urinary && '异常'),
+      row('亚硝酸盐', urinary && (S.cas?.seed ?? 0) % 3 !== 0 ? '阳性' : '阴性'),
+      row('潜血', S.microbiology?.caseId === 'obstructivePyelonephritis' ? '阳性' : '阴性或微量')];
+  }
+  if (type === 'influenza_pcr') {
+    const detected = S.microbiology?.caseId === 'influenza';
+    return [row('流感病毒核酸', detected ? S.microbiology.organismName + ' 阳性' : '甲型、乙型均未检出', detected && '阳性')];
+  }
   if (type === 'coag' || type === 'liver') {
     sample.coag = rounded(E.coagulation(S), 2);
     sample.plasmaFactorSupport = S.plasmaFactorSupport || 0;
@@ -573,6 +603,14 @@ function pulmonaryCongestionGrade(water) {
 }
 
 function imagingRows(S, type, sample) {
+  if (type === 'renal_us') {
+    sample.upperTractObstruction = Number(S.microbiology?.sourceControl === 'urinary_decompression' && S.microbiology.controlledAt == null);
+    return [row('上尿路', sample.upperTractObstruction ? '单侧肾盂肾盏及近端输尿管扩张，见结石伴梗阻。' : '未见明确梗阻性积水。', sample.upperTractObstruction && '异常')];
+  }
+  if (type === 'soft_tissue_us') {
+    sample.drainableAbscess = Number(S.microbiology?.sourceControl === 'abscess_drainage' && S.microbiology.controlledAt == null);
+    return [row('软组织', sample.drainableAbscess ? '局部液性暗区，符合可引流脓腔。' : S.microbiology?.siteId === 'skin' && S.infection > 0.12 ? '皮下组织蜂窝样水肿，未见局限脓腔。' : '未见可引流脓腔。', sample.drainableAbscess && '异常')];
+  }
   switch (type) {
     case 'lungus':
       return [

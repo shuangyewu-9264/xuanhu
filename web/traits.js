@@ -90,13 +90,14 @@ const ELDERLY_FRAILTY = {
   init: {},
 };
 
+const severeBetaLactamAllergens = new Set(['amoxicillin', 'ampicillin', 'ceftriaxone', 'cefazolin', 'cephalexin', 'piperacillin', 'meropenem']);
 const TRAITS = [
   {
     id: 'pcn_allergy', n: 'β-内酰胺过敏', short: '青霉素过敏',
     desc: '对青霉素类/头孢类过敏，给药后可发生过敏性休克',
     init: {},
     onDrug(S, sub, dose) {
-      if (!['amoxicillin', 'ceftriaxone', 'piperacillin', 'meropenem'].includes(sub.id)) return null;
+      if (!severeBetaLactamAllergens.has(sub.id)) return null;
       S.anaphyl = clamp((S.anaphyl || 0) + 0.85, 0, 1);
       if (sub.skinTest === 'penicillin_skin') S.penicillinReaction = true;
       S.log.push([E_fmt(S.t), `过敏反应：${sub.n} 触发过敏性休克`, 'bad', S.t]);
@@ -296,7 +297,7 @@ function modifiers(S) {
 }
 
 const API = { TRAITS, applyInit, forPatient, restore, onDrug, tick, modifiers, pkDurationMultiplier, byId,
-  childGrowthReference, bodyCategory, frailtyChance };
+  childGrowthReference, bodyCategory, frailtyChance, severeBetaLactamAllergens };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 root.TRAITS = API;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

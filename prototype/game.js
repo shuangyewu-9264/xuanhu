@@ -1299,7 +1299,7 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
     const reference = guide?.referenceDose || rt.d;
     const unavailable = guide?.unavailableReason;
     $('#sheetTitle').dataset.view = 'drug-config';
-    const infusion = window.SUBSTANCES.infusionMinutesFor(rt, dose);
+    const infusion = ENDOCRINE_EMERGENCIES.adjustInfusionMinutes(patient, it.id, window.SUBSTANCES.infusionMinutesFor(rt, dose));
     const pump = rt.pumpHalfLife;
     const unit = rt.unit || it.unit;
     const minimum = rt.pumpStep ?? guide?.minDose ?? 0.01;
@@ -1985,7 +1985,7 @@ const ACTION_GROUPS = [
   ['resuscitation', '复苏与心律', ['cpr', 'defib', 'cardioversion', 'pace', 'valsalva', 'pericardio', 'pericardialDrain']],
   ['respiratory', '气道与呼吸', ['intubate', 'oxygen', 'oxygen_off', 'extubate', 'needle', 'chestTube']],
   ['trauma', '创伤与止血', ['tourniquet', 'spinal_motion_restriction', 'surgery', 'trauma_hemostasis', 'endoscopy']],
-  ['procedures', '手术与介入', ['pci', 'craniotomy', 'delivery', 'aortic_replacement', 'tevar', 'pe_thrombectomy', 'ercp']],
+  ['procedures', '手术与介入', ['pci', 'craniotomy', 'delivery', 'aortic_replacement', 'tevar', 'pe_thrombectomy', 'ercp', 'abscess_drainage', 'ureteral_stent', 'nephrostomy']],
   ['support', '床旁支持', ['vascular_access', 'temperature', 'catheter', 'pause_admission_medication', 'hyponatremia_care']],
   ['advanced', '高级支持', []],
   ['blood', '血液净化与中毒', ['dialysis', 'hemoperfusion', 'lavage']],
@@ -2209,6 +2209,7 @@ function performAction(id, a) {
   renderAll();
 }
 function caseTime(time) {
+  if (time < 0) return '入院前 ' + Math.round(-time / 60) + ' 分钟';
   return Number.isFinite(time) ? E.fmt(time) + ':' + String(Math.floor(time % 60)).padStart(2, '0') : '时间未记录';
 }
 
@@ -2471,7 +2472,7 @@ function groupTests(patient, group) {
 
 function testRows(patient, tests, refresh) {
   return tests.map(([id, t]) => ({
-    n: t.name, tag: patient.tests[id] && !patient.tests[id].done ? '待出报告' : t.min + ' min',
+    n: t.name, tag: patient.tests[id] && !patient.tests[id].done ? (t.staged ? '培养中' : '待出报告') : t.timing || t.min + ' min',
     related: E.reports(patient, t.reportType ?? id).length
       ? { label: '查看上次报告', run: () => openReportType(patient, t.reportType ?? id) } : null,
     amt: patient.tests[id] && !patient.tests[id].done ? '预计 ' + caseTime(patient.tests[id].readyAt) : '¥' + t.cost,
@@ -2492,7 +2493,7 @@ function testRows(patient, tests, refresh) {
       checkBudget();
       saveGame();
       refresh();
-      toast(`已开 ${t.name}，${t.min} 分钟后出结果`);
+      toast(t.staged ? `${t.name}已送检，${t.timing}` : `已开 ${t.name}，${t.min} 分钟后出结果`);
       renderAll();
     },
   }));
@@ -3134,8 +3135,9 @@ function loop(ts) {
     const checkSearch = checksOpen && $('#checkSearch')?.value.trim();
     const reportsOpen = $('#detail').classList.contains('on') && $('#detail').dataset.view === 'reports';
     const pending = checkGroup || checkSearch || reportsOpen ? Object.values(S.tests).filter(order => !order.done) : [];
+    const reportCount = S?.diagnosticReports?.length;
     for (const b of beds) { try { E.pollTests(b.S); } catch (e) {} }
-    if (pending.some(order => order.done) && isCurrentPatient(S)) {
+    if (pending.length && (pending.some(order => order.done) || S?.diagnosticReports?.length !== reportCount) && isCurrentPatient(S)) {
       if (checkGroup) openTestGroup(S, checkGroup);
       if (checkSearch) renderChecks(S);
       if (reportsOpen) refreshOpenReports();
@@ -3967,6 +3969,9 @@ function dispositionNote(st) {
   if (Number.isFinite(st.roscAt)) return '复苏成功，转入监护';
 
   const tags = st.tags || [];
+  if (tags.includes('bacterialMeningitis')) return '急诊病情稳定，住院继续抗感染治疗';
+  if (tags.includes('obstructivePyelonephritis')) return '上尿路已减压，住院继续抗感染治疗';
+  if (tags.includes('adrenalCrisis')) return '肾上腺危象已稳定，继续住院调整激素';
   if (tags.includes('amnioticFluidEmbolism')) return '病情稳定，转入重症监护病房';
   if (Number.isFinite(st.varicealBleed?.hemostasisAt)) return '出血已控制，转入消化科';
   if (tags.includes('aorticDissection') && Number.isFinite(st.aorticSurgeryCompletedAt)) {
@@ -4075,6 +4080,9 @@ function archiveCase(st, wardCount) {
     计分明细: breakdown,
     病史复盘: INTAKE.debrief(st),
     检查报告: E.reports(st),
+    培养待回: Object.entries(st.tests).filter(([, o]) => !o.done && o.stages).map(([id, order]) => ({ id, order })),
+    结案模拟秒: st.t,
+    结案时间戳: Date.now(),
     入院记录: { chief: chart.chief, topics: chart.topics, known: chart.known, inquiries: chart.inquiries,
       body: patientMeasurements(st), vitals: st.admissionVitals },
     操作日志: buildTimeline(st),
@@ -4149,6 +4157,17 @@ function archivedCaseRetry(record) {
 function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
   const ok = caseSucceeded(r);
   const practice = isPracticeRecord(r);
+  const pendingCultures = r.培养待回 || [];
+  const labNow = (r.结案模拟秒 ?? 0) + Math.max(0, (Date.now() - (r.结案时间戳 ?? Date.now())) / 1000);
+  const followupTime = Math.max(labNow, r.培养复阅时间 ?? 0);
+  const cultureAddenda = [];
+  let nextCulture = Infinity;
+  for (const { id, order } of pendingCultures) {
+    const copy = { ...order };
+    CLINICAL_CULTURES.release(copy, id, followupTime, data => cultureAddenda.push({ ...data, id: id + '-' + data.reportedAt }));
+    if (!copy.done) nextCulture = Math.min(nextCulture, copy.readyAt);
+  }
+  cultureAddenda.sort((a, b) => a.reportedAt - b.reportedAt);
   const summary = [['诊断', r.诊断 || r.病例名], ['住院用时', r.耗时 + ' 分钟'], ['诊疗费用', money(r.费用)]];
   if (r.热射病入院阶段) summary.push(['热射病入院阶段', r.热射病入院阶段]);
   if (r.药费 != null) summary.push([r.药费部分记录 ? '药费含血制品（更新后）' : '药费（含血液制品）', money(r.药费)]);
@@ -4229,6 +4248,23 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
       admissionChartRows(r.入院记录, r.入院记录.vitals).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('') + '</dl></details></section>'
       : r.主诉 ? '<section class="case-review-section"><details><summary>接诊病历</summary><p>' + escapeHtml(r.主诉) + '</p>' +
       (r.接诊病历 || []).map(item => '<p>' + escapeHtml(caseTime(item.获取) + ' · ' + item.来源 + ' · ' + item.内容) + '</p>').join('') + '</details></section>' : ''}`;
+  if (pendingCultures.length) {
+    const panel = document.createElement('section');
+    panel.className = 'case-review-section';
+    panel.innerHTML = '<h5>离院后培养补报</h5>' + cultureAddenda.map(report => reportDetails(report)).join('') +
+      (Number.isFinite(nextCulture) ? '<p>下次回报 ' + caseTime(nextCulture) + '</p><button type="button" class="pill">快进至下次补报</button>' : '');
+    panel.querySelector('button')?.addEventListener('click', () => {
+      r.培养复阅时间 = nextCulture;
+      const records = loadRecords();
+      const stored = records.find(item => item.recordId === r.recordId);
+      if (stored) {
+        stored.培养复阅时间 = Math.max(stored.培养复阅时间 ?? 0, nextCulture);
+        try { localStorage.setItem(REC_KEY, JSON.stringify(records)); } catch (_) { /* 本次复阅仍继续。 */ }
+      }
+      openCaseRecord(r, retryCase);
+    });
+    body.appendChild(panel);
+  }
   detail.querySelector('.card').appendChild(body);
   appendCaseShare(body, r.会诊码);
   const retry = body.querySelector('.case-review-retry button');
@@ -4492,7 +4528,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.5';
+const APP_VERSION = '1.62.6';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5645,6 +5681,11 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.6', notes: [
+    '急诊加入尿路、肺部、皮肤软组织感染、流感和细菌性脑膜炎。病原、感染部位和是否完成引流共同影响疗效。',
+    '微生物培养在数个模拟小时内分阶段回报；N1–N5 提供用药提示，N6 起阅读原始药敏。结案后可在原病历复阅补报。',
+    'N1–N6 共用病种池。增加肾上腺危象、降钙素、唑来膦酸与血清总钙检查。',
+  ] },
   { v: '1.62.5', notes: [
     '七级急诊可遇到 6–18 岁的急性哮喘、严重低血糖或持续惊厥。可以向家属补问病史。儿童的基础心率、呼吸、循环与通气按年龄和体型变化。',
     '按体重的药物在给药页显示计算依据和本次总量，已适配的儿科急救途径会填入本床参考量。18 岁使用成人用药方案。',

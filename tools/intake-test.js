@@ -4,6 +4,7 @@ const E = require('../prototype/engine.js');
 const G = require('../prototype/generator.js');
 const I = require('../prototype/intake.js');
 const SHARE = require('../prototype/share.js');
+const pediatricVersion = 17;
 
 function discover(S, chart) {
   for (const source of chart.sources.filter(source => source.available)) {
@@ -19,7 +20,7 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
 
 {
   const pediatricIds = ['asthma', 'hypogly', 'seizure'];
-  const protectedIds = new Set(G.MODULES.filter(module => G.minimumDifficulty(module) === 7 ||
+  const protectedIds = new Set(G.MODULES.filter(module => G.minimumDifficulty(module, pediatricVersion) === 7 ||
     module.id === 'varicealBleed').map(module => module.id));
   const reachedAges = new Set();
   const reachedCases = new Set();
@@ -27,18 +28,23 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
   let count = 0, severeThinness = 0, obesity = 0;
   for (let seed = 0; seed < 1800; seed++) {
     const current = G.generate(7, seed);
+    const originalPediatric = G.generateVersion(7, seed, pediatricVersion);
     const previous = G.generateVersion(7, seed, 16);
+    assert.equal(current.pediatricAdmission, originalPediatric.pediatricAdmission);
     if (!current.pediatricAdmission) {
-      assert.deepEqual(current.cases, previous.cases);
-      assert.equal(current.age, previous.age);
-      if (current.age >= 20) {
-        const bmi = current.patient.weight / (current.patient.height / 100) ** 2;
+      assert.deepEqual(originalPediatric.cases, previous.cases);
+      assert.equal(originalPediatric.age, previous.age);
+      if (originalPediatric.age >= 20) {
+        const bmi = originalPediatric.patient.weight / (originalPediatric.patient.height / 100) ** 2;
         if (bmi < 16) severeThinness++;
         if (bmi >= 30) obesity++;
       }
       continue;
     }
     count++;
+    const { tier, ...clinical } = current;
+    assert.equal(tier, G.caseTier(G.MODULES.find(module => module.id === current.cases[0])));
+    assert.deepEqual(clinicalCase(clinical), clinicalCase(originalPediatric));
     assert.ok(!protectedIds.has(previous.cases[0]), '保留成人专科自然抽签');
     assert.equal(current.cases.length, 1);
     const [id] = current.cases;
@@ -82,7 +88,10 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
   const specialistIds = version => new Set(G.MODULES.filter(m => (m.since ?? 1) <= version &&
     G.minimumDifficulty(m, version) === 7).map(m => m.id));
   assert.deepEqual(specialistIds(13), ids);
-  assert.deepEqual(specialistIds(G.VERSION), new Set([...ids, 'amnioticFluidEmbolism']));
+  assert.deepEqual(specialistIds(pediatricVersion), new Set([...ids, 'amnioticFluidEmbolism']));
+  assert.deepEqual(specialistIds(G.VERSION), new Set([
+    ...ids, 'amnioticFluidEmbolism', 'obstructivePyelonephritis', 'bacterialMeningitis',
+  ]));
   const v9SpecialistIds = new Set(G.MODULES.filter(m => m.since === 9).map(m => m.id));
   const seen = new Set();
   const counts = new Set();
@@ -160,8 +169,8 @@ for (const [id, difficulty] of [['apap', 6], ['tca', 7]]) {
 }
 
 {
-  for (const version of [13, G.VERSION]) {
-    const original = E.create(G.generateVersion(6, 502, version));
+  for (const [version, seed] of [[13, 502], [G.VERSION, 169]]) {
+    const original = E.create(G.generateVersion(6, seed, version));
     const parsed = SHARE.parse(SHARE.make(original));
     assert.equal(parsed.data.g, version);
     const rebuilt = SHARE.rebuild(parsed.data, E);
@@ -172,10 +181,84 @@ for (const [id, difficulty] of [['apap', 6], ['tca', 7]]) {
 }
 
 for (const seed of [66, 76]) {
-  const S = E.create(G.generate(7, seed));
+  const S = E.create(G.generateVersion(7, seed, pediatricVersion));
   assert.ok(S.tags.includes('hypogly') && S.traits.some(t => t.id === 't2dm'));
   assert.ok(S.glu < 3.9 && S.insulinLoad > 0, '保留胰岛素暴露后的实际低血糖');
   assert.doesNotMatch(I.view(S).chief.text, /到院前大汗、反应变差/);
+}
+
+{
+  const sharedIds = new Set(G.MODULES.filter(module => G.minimumDifficulty(module) === 1).map(module => module.id));
+  const modules = new Map(G.MODULES.map(module => [module.id, module]));
+  const candidates = new Map();
+  const obstructiveCompanions = new Set();
+  for (let difficulty = 1; difficulty <= 7; difficulty++) {
+    const seen = new Set();
+    for (let seed = 0; seed < 2300; seed++) {
+      const spec = G.generate(difficulty, seed);
+      const tiers = spec.cases.map(id => G.caseTier(modules.get(id)));
+      assert.equal(spec.tier, Math.max(...tiers));
+      const limit = difficulty <= 2 || spec.tier === 3 ? 1 : difficulty === 3 || spec.tier === 2 ? 2 : 3;
+      assert.ok(spec.cases.length <= limit);
+      for (const id of spec.cases) {
+        assert.ok(difficulty >= G.minimumDifficulty(modules.get(id)));
+        seen.add(id);
+      }
+      if (spec.cases[0] === 'obstructivePyelonephritis' && spec.cases.length === 2) {
+        obstructiveCompanions.add(spec.cases[1]);
+      }
+      if (spec.cases.length === 1 && !candidates.has(spec.cases[0])) candidates.set(spec.cases[0], spec);
+    }
+    assert.deepEqual(seen, difficulty < 7 ? sharedIds : new Set(modules.keys()));
+  }
+  assert.throws(() => G.generate(6, 43, ['co', 'bph', 'sepsis']), /数量超过上限/);
+  assert.throws(() => G.generate(7, 43, ['aorticDissection', 'asthma']), /单病种/);
+  assert.throws(() => G.generate(7, 43, ['bacterialMeningitis', 'asthma']), /单病种/);
+  assert.deepEqual(G.generate(6, 43, ['co', 'bph', 'apap']).cases, ['co', 'bph', 'apap']);
+  assert.deepEqual(G.generate(6, 43, ['adrenalCrisis', 'communityPneumonia']).cases, ['adrenalCrisis', 'communityPneumonia']);
+  assert.deepEqual(obstructiveCompanions, new Set(['asthma', 'hypogly']));
+  assert.throws(() => G.generate(7, 43, ['obstructivePyelonephritis', 'cystitis']), /病情冲突/);
+  for (const [id, exam, finding] of [
+    ['cystitis', 'abdomen', /耻骨上区压痛/],
+    ['pyelonephritis', 'abdomen', /肋脊角叩击痛/],
+    ['communityPneumonia', 'lungs', /右肺底.*湿啰音/],
+    ['cellulitis', 'skin', /左小腿.*片状红肿/],
+    ['skinAbscess', 'skin', /右大腿外侧.*中心波动感/],
+    ['influenza', 'airway', /咽部.*轻度充血/],
+    ['obstructivePyelonephritis', 'abdomen', /肋脊角叩击痛/],
+    ['bacterialMeningitis', 'neuro', /脑膜刺激征.*颈项抵抗/],
+  ]) {
+    const bed = E.create(candidates.get(id));
+    const rebuilt = SHARE.rebuild(SHARE.parse(SHARE.make(bed)).data, E);
+    assert.equal(bed.cas.pediatricAdmission, undefined);
+    assert.equal(bed.microbiology.caseId, id);
+    assert.deepEqual(rebuilt.cas.admission, bed.cas.admission);
+    assert.deepEqual(rebuilt.microbiology, bed.microbiology);
+    assert.match(E.examine(bed, exam).rows.map(row => row.label + row.value).join(), finding);
+    const undisclosed = E.create(G.generate(7, 43, [id]));
+    assert.equal(I.view(undisclosed).known.length, 0);
+    assert.ok(discover(undisclosed, I.view(undisclosed)).some(fact =>
+      undisclosed.cas.admission.history.some(entry => entry.moduleId === id && entry.text === fact.text)));
+  }
+}
+
+{
+  const spec = G.generate(7, 19, ['bacterialMeningitis']);
+  const testAdjunct = (before, antibiotics, after) => {
+    const S = E.create(spec);
+    if (before) assert.equal(E.give(S, 'dexamethasone', 10, '静推'), 10);
+    if (antibiotics) assert.equal(E.give(S, 'ceftriaxone', 2, '静滴'), 2);
+    S.t = 60;
+    if (after) assert.equal(E.give(S, 'dexamethasone', 10, '静推'), 10);
+    S.t = 43 * 60;
+    const burden = S.infection;
+    G.step(S, 1, E);
+    assert.equal(S.infection, burden);
+    return S.modBase.gcs;
+  };
+  assert.equal(testAdjunct(true, true, false), -1);
+  assert.equal(testAdjunct(true, false, false), -2);
+  assert.equal(testAdjunct(false, true, true), -2);
 }
 
 for (const module of G.MODULES) {
@@ -205,13 +288,6 @@ for (const seed of [...Array.from({ length: 64 }, (_, index) => index + 1), 915]
   const sixth = G.generate(6, seed);
   assert.equal(sixth.init.diff, 6);
   assert.equal(sixth.diff, 6);
-  if (sixth.cases.includes('varicealBleed')) {
-    assert.deepEqual(sixth.cases, ['varicealBleed']);
-    const previous = G.generateVersion(6, seed, 14);
-    assert.deepEqual(clinicalCase(previous), clinicalCase(G.generateVersion(5, seed, 14)));
-    assert.ok(!I.view(E.create(sixth)).known.length);
-    continue;
-  }
   assert.deepEqual(sixth.init, { ...fifth.init, diff: 6 });
   assert.deepEqual(sixth.cases, fifth.cases);
   assert.deepEqual(sixth.patient, fifth.patient);
@@ -259,7 +335,7 @@ assert.match(I.ask(pesticide, 'witness', 'medications').evidence[0].text, /喷�
 assert.match(I.ask(pesticide, 'witness', 'present').evidence[0].text, /两小时后.*流涎/);
 assert.match(I.ask(pesticide, 'ems', 'prehospital').evidence[0].text, /瞳孔/);
 
-const fire = E.create(G.generate(6, 42, ['burn', 'co', 'heatstroke']));
+const fire = E.create(G.generateVersion(6, 42, pediatricVersion, ['burn', 'co', 'heatstroke']));
 const fireExposure = I.ask(fire, 'witness', 'medications').evidence.map(item => item.text).join('');
 assert.match(fireExposure, /火场.*烟气/);
 assert.match(fireExposure, /火场.*高温/);
@@ -276,7 +352,7 @@ const afterIngestion = I.ask(ingestion, 'patient', 'present').evidence;
 assert.ok(afterIngestion.some(item => item.text.includes('口干')));
 assert.ok(afterIngestion.every(item => item.minutesBefore === null));
 
-const mixed = E.create(G.generate(6, 42, ['asthma', 'opioid', 'aki']));
+const mixed = E.create(G.generateVersion(6, 42, pediatricVersion, ['asthma', 'opioid', 'aki']));
 assert.match(I.view(mixed).chief.text, /呼之不应/);
 const mixedHandoff = I.ask(mixed, 'ems', 'prehospital').evidence.map(item => item.text).join('');
 assert.match(mixedHandoff, /喘鸣/);
@@ -324,7 +400,7 @@ assert.ok(I.view(savedSeizure).known.every(item => item.source === 'ems' && item
 
 // An unresponsive patient without family cannot supply subjective symptoms.
 const noFamily = Array.from({ length: 64 }, (_, i) => E.create(G.generate(6, i + 1, ['pancreatitis'])))
-  .find(S => !I.view(S).sources.find(source => source.id === 'family').available);
+  .find(S => S.gcs < 13 && !I.view(S).sources.find(source => source.id === 'family').available);
 assert.equal(I.view(noFamily).chief.source, 'ems');
 assert.equal(I.view(noFamily).chief.minutesBefore, null);
 assert.match(I.view(noFamily).chief.text, /无法自述/);

@@ -1274,7 +1274,9 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
     mixed.some(r => r.startsWith('意识') && r.includes('15 分（本病例要求意识完全恢复）')) &&
     !assess(['opioid', 'hyponatremia'], { gcs: 15, rr: 12, na: 130 }).some(r => /^(意识|呼吸 |血钠 )/.test(r)),
     'GCS 14、呼吸 11、血钠 125 仍拦截，达到各项目标后消除');
-  const renal = cr => assess(['apap', 'aki', 'bph'], { cr }).filter(r => r.startsWith('肌酐'));
+  const priorRenalCase = G.generateVersion(4, 13, 17, ['apap', 'aki', 'bph']);
+  const renal = cr => E.dischargeCheck(Object.assign(E.create(priorRenalCase), { cr })).reasons
+    .filter(r => r.startsWith('肌酐'));
   check('肌酐读数合并并注明各病种的阈值', renal(450).length === 1 &&
     ['≤140', '≤180', '≤400'].every(target => renal(450)[0].includes(target)) &&
     renal(150).length === 1 && renal(150)[0].includes('≤140') && !renal(140).length &&
@@ -1536,7 +1538,7 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
 }
 
 {
-  const chronic = G.generate(3, 17);
+  const chronic = G.generateVersion(3, 17, 17);
   const compensated = E.create(chronic);
   const acute = E.create({ ...chronic, init: { ...chronic.init, chronicPaco2: undefined } });
   check('合并慢性高碳酸时只按既往 PaCO₂ 补足肾代偿', compensated.chronicPaco2 === 46 &&
@@ -2226,7 +2228,7 @@ for (const id of ['hyperkalemia', 'dka', 'bleed', 'sepsis', 'opioid']) {
     E.roomAirSaturation(edema) > wetRoomAir + 5,
     `Vd/VT ${wetDeadSpace.toFixed(2)} → ${dryDeadSpace.toFixed(2)}`);
 
-  const comorbidity = G.generate(3, 2);
+  const comorbidity = G.generateVersion(3, 2, 17);
   const mixed = E.create(comorbidity);
   mixed.tags = [...mixed.tags, 'pe'];
   Object.assign(mixed, { lungWater: 0.12, asthmaResistance: 0.85, clot: 0.9 });
