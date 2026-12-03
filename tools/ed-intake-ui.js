@@ -239,20 +239,29 @@ async function checkVaricealEndoscopy(page) {
     await openOperationGroup(page, 'trauma');
     await rows.getByText('急诊内镜止血', { exact:true }).click();
   };
-  for (const [seed, subtype, site, treatment] of [
-    [38, 'esophageal', '食管', '食管静脉曲张套扎'],
-    [22, 'gastricFundal', '胃底', '胃底静脉曲张组织胶注射'],
+  for (const [difficulty, seed, subtype, site, treatment] of [
+    [7, 1175, 'esophageal', '食管', '食管静脉曲张套扎'],
+    [6, 22, 'gastricFundal', '胃底', '胃底静脉曲张组织胶注射'],
   ]) {
-    await page.evaluate(seed => window.__LIFE_GAME.startCase(window.CASEGEN.generate(6, seed), true, 6), seed);
+    await page.evaluate(([difficulty, seed]) => {
+      window.__LIFE_GAME.startCase(window.CASEGEN.generate(difficulty, seed), true, difficulty);
+    }, [difficulty, seed]);
     await page.locator('#admissionIntro').click();
     assert.doesNotMatch(await page.locator('#states').innerText(), /套扎|组织胶|胃底静脉|食管静脉/);
+    if (difficulty === 7) {
+      await page.locator('#btnBody').click();
+      await rows.getByRole('searchbox', { name: '搜索辅助检查' }).fill('指尖血糖');
+      await rows.getByRole('button', { name: /^指尖血糖/ }).click();
+      await page.locator('#sheetClose').click();
+    }
     await openEndoscopy();
     assert.equal(await rows.getByText(treatment, { exact:true }).count(), 0);
     await rows.getByText('上消化道内镜', { exact:true }).click();
     assert.match(await rows.innerText(), /待出报告/);
-    if (seed === 38) {
+    if (difficulty === 7) {
       await page.reload();
       await enterWard(page);
+      assert.deepEqual((await admissionKey(page)).cases, ['varicealBleed', 'hypogly']);
       await openEndoscopy();
       assert.match(await rows.innerText(), /待出报告/);
     }
@@ -275,7 +284,14 @@ async function checkVaricealEndoscopy(page) {
     assert.deepEqual(outcome, [subtype === 'esophageal' ? 'banding' : 'glue', subtype, 'varicealBleed']);
     assert.equal(await rows.getByText(treatment, { exact:true }).count(), 0);
     await page.locator('#sheetClose').click();
-    if (seed === 22) {
+    if (difficulty === 7) {
+      await page.locator('#btnBody').click();
+      await rows.getByRole('searchbox', { name: '搜索辅助检查' }).fill('指尖血糖');
+      await rows.getByRole('button', { name: '查看上次报告' }).click();
+      assert.match(await page.locator('#dKv').innerText(), /血糖\s+3(?:\.0)?\s*mmol\/L\s*偏低/);
+      await page.locator('#detailX').click();
+      await page.locator('#sheetClose').click();
+    } else {
       await page.locator('#speed [data-s="4"]').click();
       await page.evaluate(() => {
         const { S, E } = window.__LIFE_GAME;

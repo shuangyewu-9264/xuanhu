@@ -4,6 +4,9 @@ const assert = require('node:assert/strict');
 const substances = require('../prototype/substances');
 const G = require('../prototype/generator');
 const E = require('../prototype/engine');
+const diagnosis = require('../prototype/diagnosis');
+const share = require('../prototype/share');
+const { rescue } = require('./n7-rescue-test');
 
 const condition = 'varicealBleed';
 const minute = 60;
@@ -11,6 +14,13 @@ const subtypes = ['esophageal', 'gastricFundal'];
 const actions = { esophageal: 'variceal_banding', gastricFundal: 'variceal_glue' };
 const subtypeText = { esophageal: /食管.*曲张/, gastricFundal: /胃底.*曲张/ };
 const previousVersion = 14;
+const standaloneVersion = 15;
+const mixedVersion = 16;
+const companions = {
+  asthma: { history: /喘鸣/, name: /支气管痉挛/, limit: /气道痉挛尚未缓解/ },
+  hypogly: { history: /胰岛素/, name: /低血糖/, limit: /血糖.*出院目标/ },
+  bph: { history: /排尿|尿不出/, name: /急性尿潴留/, limit: /急性尿潴留未解除/ },
+};
 const octreotidePump = substances.byId('octreotide').routes.find(route => route.pumpHalfLife);
 
 function advance(S, seconds) {
@@ -65,8 +75,9 @@ function seedsBySubtype(difficulty, only) {
   const seeds = new Map();
   for (let seed = 0; seed < 2048 && seeds.size < subtypes.length; seed++) {
     const cas = G.generate(difficulty, seed, only);
-    if (!cas.cases.includes(condition)) continue;
-    assert.deepEqual(cas.cases, [condition]);
+    if (cas.cases[0] !== condition) continue;
+    if (difficulty === 6 || only) assert.deepEqual(cas.cases, [condition]);
+    if (cas.cases.length !== 1) continue;
     const subtype = E.create(cas).varicealBleed.subtype;
     if (!seeds.has(subtype)) seeds.set(subtype, seed);
   }
@@ -74,9 +85,16 @@ function seedsBySubtype(difficulty, only) {
   return seeds;
 }
 
-assert.ok(G.VERSION > previousVersion);
+assert.ok(G.VERSION >= mixedVersion);
 assert.throws(() => G.generate(5, 1, [condition]), /难度 6/);
-assert.throws(() => G.generate(6, 1, ['bleed', condition]), /单病种/);
+for (const companion of [...Object.keys(companions), 'bleed']) {
+  assert.throws(() => G.generate(6, 1, [condition, companion]), /单病种/);
+  assert.throws(() => G.generateVersion(7, 1, standaloneVersion, [condition, companion]), /单病种/);
+}
+assert.throws(() => G.generate(7, 1, [condition, 'asthma', 'hypogly']), /伴病数量/);
+for (const incompatible of ['bleed', 'digoxinTox', condition, 'unknown']) {
+  assert.throws(() => G.generate(7, 1, [condition, incompatible]), RangeError, `不兼容的伴病 ${incompatible}`);
+}
 for (const [seed, cases, patient] of [
   [2, ['burn', 'asthma', 'hypogly'], '徐洁'],
   [43, ['fallTrauma'], '郑志强'],
@@ -97,6 +115,84 @@ for (const difficulty of [6, 7]) {
     assert.ok(S.varicealBleed.bleedingActive && S.bleedingSites[condition] > 0);
     assert.equal(S.bleedingSites.bleed, undefined);
     assert.ok(!G.generateVersion(difficulty, seed, previousVersion).cases.includes(condition));
+  }
+}
+
+/* 固定的第 15 版会诊码须按原版重建，即使新版本同种子会自然叠加伴病。 */
+{
+  const code = 'HX2-eyJ2IjoyLCJjIjoiZ2VuIiwicyI6MTI1LCJnIjoxNSwiZCI6NywicCI6eyJuIjo' +
+    'i6YOR55CzIiwieCI6IuWlsyIsImEiOjY5LCJ3Ijo1MywiaCI6MTU5fX0-7usa';
+  const parsed = share.parse(code);
+  assert.ok(parsed.ok, parsed.err);
+  const legacy = share.rebuild(parsed.data, E);
+  assert.equal(legacy.cas.genVersion, standaloneVersion);
+  assert.deepEqual(legacy.cas.cases, [condition]);
+  assert.deepEqual(G.generateVersion(7, legacy.cas.seed, mixedVersion).cases, [condition, 'bph']);
+  assert.equal(legacy.patient.name, '郑琳');
+  assert.equal(legacy.varicealBleed.subtype, 'gastricFundal');
+  assert.equal(share.make(legacy), code);
+}
+
+const mixed = new Map();
+for (let seed = 0; seed < 2048; seed++) {
+  const cas = G.generate(7, seed);
+  const [primary, companion] = cas.cases;
+  if (primary !== condition || !companion) continue;
+  assert.equal(cas.cases.length, 2, `N7 种子 ${seed} 只叠加一种伴病`);
+  assert.ok(Object.hasOwn(companions, companion), `N7 种子 ${seed} 的伴病须兼容`);
+  const key = `${cas.init.varicealBleed.subtype}:${companion}`;
+  if (!mixed.has(key)) mixed.set(key, cas);
+}
+for (const subtype of subtypes) {
+  for (const [companion, { history, name, limit }] of Object.entries(companions)) {
+    const cas = mixed.get(`${subtype}:${companion}`);
+    assert.ok(cas, `缺少自然接诊 ${subtype}+${companion}`);
+    const explicit = G.generate(7, cas.seed, [condition, companion]);
+    assert.deepEqual(explicit.cases, cas.cases);
+    assert.deepEqual(explicit.init, cas.init);
+    assert.deepEqual(G.generate(7, cas.seed, [condition]).cases, [condition]);
+    assert.match(cas.chief, /呕血/);
+    assert.match(cas.name, /曲张静脉出血/);
+    assert.match(cas.name, name);
+    assert.ok(cas.admission.history.some(fact => fact.moduleId === companion && history.test(fact.text)));
+
+    const admitted = E.create(cas);
+    const parsed = share.parse(share.make(admitted));
+    assert.ok(parsed.ok, parsed.err);
+    assert.equal(parsed.data.g, G.VERSION);
+    const untreated = share.rebuild(parsed.data, E);
+    assert.deepEqual(untreated.cas.cases, cas.cases);
+    assert.deepEqual(untreated.cas.init, cas.init);
+    assert.deepEqual(untreated.patient, admitted.patient);
+    assert.ok(untreated.bleedingSites[condition] > 0);
+    assert.equal(untreated.bleedingSites.bleed, undefined);
+    assert.ok(E.dischargeCheck(untreated).reasons.some(reason => limit.test(reason)));
+    assert.ok(E.dischargeCheck(untreated).reasons.some(reason => /未获持久止血/.test(reason)));
+    advance(untreated, minute);
+    assert.ok(untreated.rbcMass < admitted.rbcMass);
+    assert.ok(untreated.varicealBleed.bleedingActive);
+
+    const { S, outcome, assessment } = rescue(cas);
+    assert.equal(outcome?.status, 'normal', `${subtype}+${companion}：${assessment.reasons.join('、')}`);
+    assert.deepEqual(S.dischargeOutcome, outcome);
+    assert.equal(S.bleedingSites[condition], 0);
+    assert.ok(E.reports(S, 'endoscopy').some(report => report.kind === 'procedure' &&
+      report.values?.varicealSubtype === subtype && report.values.upperGiBleeding === 0));
+    const dx = diagnosis.classify(S);
+    assert.equal(dx.primaryId, condition);
+    assert.ok(dx.evidence.some(item => subtypeText[subtype].test(item)));
+    if (companion === 'asthma') {
+      assert.ok(untreated.airwayResistance > admitted.airwayResistance);
+      assert.ok(S.given.some(order => order.id === 'salbutamol') && S.airwayResistance <= 0.30);
+    } else if (companion === 'hypogly') {
+      assert.ok(untreated.glu < 4);
+      assert.ok(diagnosis.classifyAll(admitted).some(item => item.primaryId === 'hypoglycemia'));
+      assert.ok(S.given.some(order => order.id === 'dextrose50') && S.glu >= 4);
+    } else {
+      assert.equal(admitted.patient.sex, '男');
+      assert.ok(admitted.patient.age >= 60 && admitted.patient.age <= 72);
+      assert.ok(!untreated.urineDrained && S.urineDrained);
+    }
   }
 }
 

@@ -366,6 +366,14 @@ function main() {
       if (id === afeId || id === 'varicealBleed') assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的单病病例 ${id}`);
       else assert.ok(coverage.get(id)?.[1] > 0, `缺少自然生成的混合病例 ${id}`);
     }
+    const varicealCases = specs.filter(spec => spec.cases[0] === 'varicealBleed');
+    assert.equal(coverage.get('varicealBleed')[2], 0, '曲张出血最多叠加一种伴病');
+    for (const subtype of ['esophageal', 'gastricFundal']) {
+      const companions = varicealCases.filter(spec => spec.init.varicealBleed.subtype === subtype)
+        .map(spec => spec.cases[1]);
+      assert.deepEqual(new Set(companions), new Set([undefined, 'asthma', 'hypogly', 'bph']),
+        `曲张出血 ${subtype} 的单病及兼容伴病均可自然接诊`);
+    }
   }
   console.log(`N7 正常出院 ${specs.length - failed}/${specs.length}，其中救治过程中出现 ${failedProcedures} 次操作失败`);
   process.exitCode = Number(failed > 0);

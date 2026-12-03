@@ -13,7 +13,7 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 15;
+const VERSION = 16;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const SPECIALIST_CASES_VERSION = 9;
@@ -22,6 +22,7 @@ const BILIARY_PANCREATITIS_VERSION = 12;
 const GASTRIC_INGESTION_VERSION = 13;
 const AMNIOTIC_FLUID_EMBOLISM_VERSION = 14;
 const VARICEAL_BLEEDING_VERSION = 15;
+const VARICEAL_COMPANIONS_VERSION = 16;
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
@@ -1359,7 +1360,9 @@ const companionPresentations = {
   hypogly: { name: '胰岛素相关低血糖', init: { glu: 3.0, insulinLoad: 1.2, companionHypoglycemia: true } },
   bph: { init: { uo: 0.15 } },
 };
-const singleCompanionOnly = new Set(['aorticDissection', 'aorticDissectionB', 'monomorphicVt', 'completeHeartBlock', 'tca']);
+const singleCompanionOnly = new Set([
+  'aorticDissection', 'aorticDissectionB', 'monomorphicVt', 'completeHeartBlock', 'tca', varicealBleeding.id,
+]);
 const avoidBronchospasm = new Set(['aorticDissection', 'aorticDissectionB', 'thyroid', 'avnrt']);
 
 function specialistAdmission(main, requested, seed) {
@@ -1376,7 +1379,7 @@ function specialistAdmission(main, requested, seed) {
     const candidates = MODULES.filter(m => Object.hasOwn(companionPresentations, m.id)
       && !(m.id === 'asthma' && avoidBronchospasm.has(main.id))
       && fitsDemographics(m, demographics) && fitsEpisode(m, selected, true));
-    const next = requested ? candidates.find(m => m.id === requested[i].id) : candidates[Math.floor(draw() * candidates.length)];
+    const next = requested ? candidates.find(m => m.id === requested[i]) : candidates[Math.floor(draw() * candidates.length)];
     if (!next) {
       if (requested) throw new RangeError('指定病理模块的入院病情冲突');
       break;
@@ -1676,6 +1679,7 @@ function generateCase(difficulty, seed, only, genVersion) {
   const severity = 0.75 + diff * 0.06;        // 保留（模块已自带严重度）
   const eligible = MODULES.filter(m => (m.since ?? 1) <= genVersion);
   const afeEligible = genVersion >= AMNIOTIC_FLUID_EMBOLISM_VERSION;
+  const varicealCompanionsEnabled = genVersion >= VARICEAL_COMPANIONS_VERSION && intakeDifficulty === 7;
   // 仅重抽命中降频病理的结果，原生成序列仍决定其他病例和患者资料。
   const redraw = genVersion >= CASE_FREQUENCY_VERSION ? mulberry32(actualSeed ^ 0x4955ec62) : null;
   // 专科接诊独立抽签，其余来诊继续使用原病理池与随机序列。
@@ -1693,9 +1697,11 @@ function generateCase(difficulty, seed, only, genVersion) {
     }
     if (genVersion >= VARICEAL_BLEEDING_VERSION && only.includes(varicealBleeding.id)) {
       if (intakeDifficulty < varicealBleeding.minDifficulty) throw new RangeError('该病例限难度 6 及以上');
-      if (only.length !== 1) throw new RangeError('该病例仅支持单病种接诊');
+      if (!varicealCompanionsEnabled && only.length !== 1) throw new RangeError('该病例仅支持单病种接诊');
+      primary = [varicealBleeding];
+    } else {
+      primary = only.map(id => eligible.find(m => m.id === id)).filter(Boolean).slice(0, nMods);
     }
-    primary = only.map(id => eligible.find(m => m.id === id)).filter(Boolean).slice(0, nMods);
   } else if (specialistRoll < 0.10) {
     primary = pickWeighted(specialistDraw, specialistCases, 1, genVersion);
   } else if (afeEligible && specialistRoll < 0.115) {
@@ -1713,13 +1719,20 @@ function generateCase(difficulty, seed, only, genVersion) {
       primary = pickWeighted(rnd, allowed, nMods, genVersion, redraw);
     }
   }
+  const varicealFusion = varicealCompanionsEnabled && primary[0] === varicealBleeding;
   // 明确指定的旧教学组合保留原入院资料，例如三环类与对乙酰氨基酚混合摄入。
-  const fusion = genVersion >= 11 && intakeDifficulty === 7 && primary.some(m => advancedCaseIds.has(m.id))
+  const specialistFusion = genVersion >= 11 && intakeDifficulty === 7 && primary.some(m => advancedCaseIds.has(m.id))
     && (!only || primary.every(m => advancedCaseIds.has(m.id) || Object.hasOwn(companionPresentations, m.id)));
-  const requestedCompanions = fusion && only ? primary.filter(m => !advancedCaseIds.has(m.id)) : null;
-  if (fusion) {
+  const fusion = varicealFusion || specialistFusion;
+  let requestedCompanions = null;
+  if (varicealFusion && only) {
+    const mainIndex = only.indexOf(varicealBleeding.id);
+    requestedCompanions = only.filter((id, index) => index !== mainIndex);
+  }
+  if (specialistFusion) {
     const specialists = primary.filter(m => advancedCaseIds.has(m.id));
     if (only && specialists.length > 1) throw new RangeError('同一接诊仅支持一个专科主病');
+    if (only) requestedCompanions = primary.filter(m => !advancedCaseIds.has(m.id)).map(m => m.id);
     primary = [specialists[0]];
   }
   if (genVersion >= SPECIALIST_CASES_VERSION && primary.length === 1 && specialistCases.includes(primary[0])) {
