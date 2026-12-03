@@ -127,8 +127,87 @@ async function main() {
     }
 
     assert.deepEqual([...failures, ...errors], [], '药库输注走查发现异常');
+    const restrictions = await page.evaluate(() => {
+      const game = window.__LIFE_GAME;
+      const { E } = game;
+      const select = selector => document.querySelector(selector);
+      const advance = () => { window.advanceCatalogFrame(); window.advanceCatalogFrame(); };
+      const openDrug = id => {
+        if (!select('#sheet.on #drugSearch')) select('#btnDrug').click();
+        const search = select('#drugSearch');
+        search.value = window.SUBSTANCES.byId(id).n;
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        select(`#drugList button[data-id="${id}"]`).click();
+      };
+      const confirmation = () => {
+        const button = select('#sheet.on #dGo');
+        return button ? [button.disabled, button.hasAttribute('data-open-access'), button.textContent.trim()] : null;
+      };
+
+      game.startCase({ ...E.CASES.exploration, prehospitalAccess: { type: 'cvc', side: 'right' } }, true);
+      select('#admissionIntro').click();
+      const { S } = game;
+      E.give(S, 'calcitonin', 4, '肌注');
+      openDrug('calcitonin');
+      const cooldown = confirmation();
+      S.t = S.given.at(-1).t + 600;
+      advance();
+      const afterCooldown = confirmation();
+      select('#dGo').click();
+      const calcitoninOrders = S.given.filter(order => order.id === 'calcitonin').length;
+
+      const lines = S.vascularAccess.lines;
+      S.vascularAccess.lines = [];
+      S.ca = 1.7;
+      openDrug('zoledronicAcid');
+      const withoutAccess = confirmation();
+      S.ca = 1;
+      select('#dGo').click();
+      const blockedBeforeRefresh = confirmation();
+      advance();
+      const blockedWithoutAccess = confirmation();
+
+      S.ca = 1.7;
+      S.renalFactor = 0.48;
+      advance();
+      const restoredWithoutAccess = confirmation();
+      S.vascularAccess.lines = lines;
+      advance();
+      const impairedWithAccess = confirmation();
+
+      S.renalFactor = 0.08;
+      advance();
+      const blockedWithAccess = confirmation();
+      S.renalFactor = 1;
+      advance();
+      const restoredWithAccess = confirmation();
+
+      S.gfr = 45;
+      select('#dGo').click();
+      const revisedBeforeGiving = confirmation();
+      E.endCase(S, 'discharge');
+      select('#dGo').click();
+      const endedWithoutGiving = !S.given.some(order => order.id === 'zoledronicAcid');
+      return { cooldown, afterCooldown, calcitoninOrders, withoutAccess, blockedBeforeRefresh, blockedWithoutAccess,
+        restoredWithoutAccess, impairedWithAccess, blockedWithAccess, restoredWithAccess, revisedBeforeGiving, endedWithoutGiving };
+    });
+    assert.equal(restrictions.cooldown[0], true);
+    assert.equal(restrictions.afterCooldown[0], false);
+    assert.equal(restrictions.calcitoninOrders, 2);
+    assert.deepEqual(restrictions.withoutAccess, [false, true, '前往建立通路']);
+    assert.deepEqual(restrictions.blockedBeforeRefresh?.slice(0, 2), [true, false]);
+    assert.deepEqual(restrictions.blockedWithoutAccess?.slice(0, 2), [true, false]);
+    assert.deepEqual(restrictions.restoredWithoutAccess, [false, true, '前往建立通路']);
+    assert.deepEqual(restrictions.impairedWithAccess.slice(0, 2), [false, false]);
+    assert.match(restrictions.impairedWithAccess[2], /输注 30 分钟/);
+    assert.deepEqual(restrictions.blockedWithAccess.slice(0, 2), [true, false]);
+    assert.deepEqual(restrictions.restoredWithAccess.slice(0, 2), [false, false]);
+    assert.match(restrictions.restoredWithAccess[2], /输注 15 分钟/);
+    assert.match(restrictions.revisedBeforeGiving?.[2] ?? '', /输注 30 分钟/);
+    assert.equal(restrictions.endedWithoutGiving, true);
+    assert.deepEqual(errors, [], '给药条件刷新出现浏览器错误');
     const continuous = orders.filter(order => order.pump).length;
-    console.log(`药库共 ${orders.length} 条输注途径通过给药、床旁显示及停止检查（${orders.length - continuous} 条定时输注，${continuous} 条持续泵药）。`);
+    console.log(`药库共 ${orders.length} 条输注途径通过给药、床旁显示及停止检查（${orders.length - continuous} 条定时输注，${continuous} 条持续泵药），降钙药复用间隔、禁忌和通路状态刷新通过。`);
   } finally {
     await browser.close();
   }

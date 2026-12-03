@@ -72,9 +72,9 @@ function adrenalPresentation(module, infectionCompanion) {
   };
 }
 
-function totalCalcium(S) {
+function totalCalcium(S, ionizedCalcium = S.ca) {
   // 以离子钙和白蛋白估算未校正总钙，两个检验项目分别使用各自参考范围。
-  return clamp(2.34 + 1.95 * (S.ca - 1.18) + 0.020 * ((S.albumin ?? 40) - 40), 0.8, 5.0);
+  return clamp(2.34 + 1.95 * (ionizedCalcium - 1.18) + 0.020 * ((S.albumin ?? 40) - 40), 0.8, 5.0);
 }
 
 function hypercalcemiaPresentation(module) {
@@ -94,8 +94,11 @@ function hypercalcemiaPresentation(module) {
       const reasons = module.check?.(S, issue) ?? [];
       if (S.ca > 1.45 || totalCalcium(S) > 2.8) reasons.push(issue('血钙仍偏高，需继续治疗并复查', S.ca >= 1.8));
       else {
-        const shortEffect = calcitoninResponse(S, calciumOrders(S, CALCITONIN));
-        if (shortEffect > 0.08 && S.ca + shortEffect > 1.45) reasons.push(issue('快速降钙后仍需复评血钙能否维持稳定'));
+        const { shortEffect } = calciumDrugEffects(S, root.LIFE);
+        const afterCalcitonin = S.ca + shortEffect;
+        if (shortEffect > 0.08 && (afterCalcitonin > 1.45 || totalCalcium(S, afterCalcitonin) > 2.8)) {
+          reasons.push(issue('快速降钙后仍需复评血钙能否维持稳定'));
+        }
       }
       return reasons;
     },
@@ -165,14 +168,17 @@ function zoledronicResponse(S, order, E) {
   return 0.58 * clamp(progress.deliveredDose / 4, 0, 1) * onset * Math.exp(-Math.max(0, minutesAfterInfusion - 75) / (7 * 24 * 60));
 }
 
+function calciumDrugEffects(S, E) {
+  const zoledronicEffect = Math.max(0, ...calciumOrders(S, ZOLEDRONIC_ACID).map(order => zoledronicResponse(S, order, E)));
+  const shortEffect = calcitoninResponse(S, calciumOrders(S, CALCITONIN)) * (1 - 0.55 * clamp(zoledronicEffect / 0.58, 0, 1));
+  return { shortEffect, zoledronicEffect };
+}
+
 function advanceCalcium(S, dtMin, E) {
   const currentReduction = S.calciumDrugReduction ?? 0;
-  const calcitonin = calciumOrders(S, CALCITONIN);
-  const zoledronic = calciumOrders(S, ZOLEDRONIC_ACID);
-  if (calcitonin.length || zoledronic.length || currentReduction) {
+  if (currentReduction || S.given?.some(order => order.id === CALCITONIN || order.id === ZOLEDRONIC_ACID)) {
     // 模拟时间压缩，保留降钙素先起效、耐受后回升与双膦酸盐缓慢持续的次序。
-    const zoledronicEffect = Math.max(0, ...zoledronic.map(order => zoledronicResponse(S, order, E)));
-    const shortEffect = calcitoninResponse(S, calcitonin) * (1 - 0.55 * clamp(zoledronicEffect / 0.58, 0, 1));
+    const { shortEffect, zoledronicEffect } = calciumDrugEffects(S, E);
     const change = currentReduction - (shortEffect + zoledronicEffect);
     const nextCalcium = clamp(S.ca + change, 0.5, 2.2);
     S.calciumDrugReduction = Math.max(0, currentReduction + S.ca - nextCalcium);

@@ -209,6 +209,10 @@ function urinaryInfectionEvidence(c) {
   return pyuria ? '尿白细胞或白细胞酯酶升高' : urineCulture ? '已回报的尿培养提示细菌生长' : '';
 }
 
+function rightVentricularInfarction(c) {
+  return c.observed('inferiorStElevation') && (c.observed('rightV4StElevation') || c.observed('rvHypokinesis'));
+}
+
 /* ---------------- 诊断规则 ----------------
  * 每条规则返回 null 或 { score: 0..1, evidence: [] }。
  * priority 只在分数接近时用于排序，不改变分数本身。
@@ -482,14 +486,21 @@ const RULES = [
     id: 'inferiorRvMi', name: '急性下壁 ST 段抬高型心肌梗死合并右室梗死', priority: 98,
     tags: ['inferiorRvMi', 'stemi', 'acs'], diff: ['孤立下壁心肌梗死', '急性肺栓塞'],
     test(c) {
-      const inferior = c.observed('inferiorStElevation');
+      if (!rightVentricularInfarction(c)) return null;
       const right = c.observed('rightV4StElevation');
       const rvMotion = c.observed('rvHypokinesis');
-      if (!inferior || (!right && !rvMotion)) return null;
       const evidence = ['II、III、aVF 导联 ST 段抬高伴镜像压低'];
       if (right) evidence.push('右胸导联 V4R 可见 ST 段抬高');
       if (rvMotion) evidence.push('超声见右室游离壁收缩减弱');
       return { score: 0.98, evidence };
+    },
+  },
+  {
+    id: 'stemi', name: '急性 ST 段抬高型心肌梗死', priority: 97,
+    tags: ['stemi', 'acs'], diff: ['急性心包炎', '主动脉夹层累及冠脉'],
+    test(c) {
+      if (!c.observed('acuteStElevation') || rightVentricularInfarction(c)) return null;
+      return { score: 0.97, evidence: ['12 导联心电图记录相邻导联 ST 段抬高'] };
     },
   },
   {
@@ -688,24 +699,28 @@ const RULES = [
     test(c) {
       const s = c.s;
       const inf = c.flag('infection');
-      if (inf === 0) return null;
+      if (!(inf > 0)) return null;
+      const systemic = inf * (root.MICROBIOLOGY?.systemicMultiplier(c.S) ?? 1);
       // 有感染灶的患者也可能仅有局部感染或短暂灌注异常。
+      if (c.S.microbiology && (systemic < 0.25 || s.lac <= 2)) return null;
       if (c.S.microbiology && s.map >= 65 && s.sys >= 90) {
         const support = root.LIFE?.activeCirculationSupport?.(c.S);
         if (!support?.running?.length && !support?.timed?.length) return null;
       }
-      if (inf < 0.55 && c.flag('adrenalDeficit') > 0.35 && s.na < 132 && s.glu > 0 && s.glu < 3.9) return null;
+      const hyperosmolar = s.glu >= 30 && 2 * s.na + s.glu >= 320;
+      const ketoacidosis = s.glu >= 13 && s.ph < 7.25 && s.hco3 <= 15;
+      const adrenalPattern = s.na > 0 && s.na < 132 && s.k >= 5.5 && s.glu > 0 && s.glu < 3.9;
+      if (systemic < 0.40 && (hyperosmolar || ketoacidosis || adrenalPattern)) return null;
       const fever = s.temp >= 38.3;
       const hypoperf = s.sys < 95 || s.lac > 2.5;
       const tachy = s.hr > 100;
       const noninfectiousHeat = heatExposure(c) || (c.flag('thyroidHeatDrive') ?? 0) > 0.20 ||
         (c.flag('seizure') ?? 0) > 0.2;
-      if (!hypoperf || !tachy || (!(inf > 0.40) && (!fever || noninfectiousHeat))) return null;
+      if (!hypoperf || !tachy || (systemic <= 0.40 && (!fever || noninfectiousHeat))) return null;
       let sc = 0.68 + (s.lac > 4 ? 0.10 : 0) + (s.temp >= 39 ? 0.06 : 0)
-             + (inf != null && inf > 0.50 ? 0.05 : 0);
+             + (systemic > 0.50 ? 0.05 : 0);
       const ev = [`收缩压 ${s.sys} mmHg，心率 ${s.hr} 次/分`, `乳酸 ${s.lac} mmol/L`];
       if (num(s.temp) != null) ev.unshift(`体温 ${s.temp}℃`);
-      if (inf != null) ev.push(`感染负荷 ${Math.round(inf * 100)}%`);
       return { score: clamp(sc, 0, 0.95), evidence: ev.slice(0, 5) };
     },
   },
@@ -736,6 +751,22 @@ const RULES = [
       if (!(S.tamponade > 0.3 && S.cvp > 9 && (s.sys < 95 || s.sys - s.dia < 25))) return null;
       return { score: 0.90, evidence: ['心包内压升高', `中心静脉压 ${Math.round(S.cvp)} mmHg`,
         `收缩压 ${s.sys} mmHg，脉压 ${s.sys - s.dia} mmHg`] };
+    },
+  },
+  {
+    id: 'seizure', name: '癫痫持续状态', priority: 95,
+    tags: ['seizure', 'neurologic'], diff: ['晕厥伴短暂抽搐', '低血糖相关抽搐', '中毒相关抽搐'],
+    test(c) {
+      const history = [c.S.intake?.chief, ...(c.S.intake?.known || [])].filter(fact =>
+        ['chief', 'present', 'prehospital'].includes(fact?.section));
+      const convulsionDuration = /(?:持续(?:抽搐|惊厥)|(?:抽搐|惊厥)持续)\s*(?:约|超过|已达|至少)?\s*(\d+)\s*分钟/;
+      const prolonged = history.some(fact => Number(fact.text?.match(convulsionDuration)?.[1]) >= 5);
+      const onset = history.some(fact => fact.minutesBefore >= 5 && /开始持续(?:抽搐|惊厥)/.test(fact.text));
+      const ongoing = reportedFinding(c, ['neuro'], /肢体活动/, item => /持续肢体抽搐/.test(item.value));
+      if (!prolonged && !(onset && ongoing)) return null;
+      const evidence = [prolonged ? '病史记录本次持续抽搐至少 5 分钟' : '病史记录持续抽搐在至少 5 分钟前开始'];
+      if (ongoing) evidence.push('神经查体记录持续肢体抽搐');
+      return { score: ongoing ? 0.98 : 0.94, evidence };
     },
   },
   {
@@ -853,6 +884,17 @@ const RULES = [
       if (num(s.temp) != null) ev.push(`体温 ${s.temp}℃`);
       if (ob != null) ev.push(`气道痉挛程度 ${Math.round(ob * 100)}%`);
       return { score: clamp(sc, 0, 0.93), evidence: ev.slice(0, 5) };
+    },
+  },
+  {
+    id: 'urinaryRetention', name: '急性尿潴留', priority: 80,
+    tags: ['urinaryRetention', 'urinary'], diff: ['急性肾损伤所致少尿', '神经源性膀胱'],
+    test(c) {
+      const drained = c.logHas(/引流潴留尿液/);
+      const distended = reportedFinding(c, ['abdomen'], /耻骨上区/, item => /可触及充盈膀胱/.test(item.value));
+      const unableToVoid = documentedHistory(c, /(?:无法|不能)自行排尿/);
+      if (!drained && !(distended && unableToVoid)) return null;
+      return { score: 0.93, evidence: [drained ? '导尿处置记录引流潴留尿液' : '病史记录无法自行排尿，查体触及充盈膀胱'] };
     },
   },
   {

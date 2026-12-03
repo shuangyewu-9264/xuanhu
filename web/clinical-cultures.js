@@ -33,10 +33,23 @@ function draw(S, key, time) {
   hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
   return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296;
 }
-function suggestionsForBed(S, profile, stage) {
-  const documentedAllergy = S.penicillinReaction || S.intake?.known?.some(fact => fact.section === 'allergies' && /β-内酰胺|青霉素/.test(fact.text));
-  return micro.suggestions(profile, stage).filter(id => !documentedAllergy || !root.TRAITS?.severeBetaLactamAllergens.has(id))
+function hasDocumentedAllergy(S) {
+  return Boolean(S.penicillinReaction ||
+    S.intake?.known?.some(fact => fact.section === 'allergies' && /β-内酰胺|青霉素/.test(fact.text)) ||
+    S.diagnosticReports?.some(report => report.type === 'penicillin_skin' && report.values?.penicillinSkinPositive === 1));
+}
+function reportRows(item, documentedAllergy) {
+  if (!item.medicationHint) {
+    // 旧版待回订单在采样时已写入提示，确认过敏后不再沿用该提示。
+    return documentedAllergy ? item.rows.filter(row => row.label !== '用药提示') : item.rows;
+  }
+  const { stage, drugs } = item.medicationHint;
+  const options = drugs.filter(id => !documentedAllergy || !root.TRAITS?.severeBetaLactamAllergens.has(id))
     .map(id => root.SUBSTANCES?.byId(id)?.n).filter(Boolean).join('、');
+  if (!options) return item.rows;
+  const text = stage === 'identified' ? '该病原常见覆盖选项有' + options + '。本株药敏待回。' :
+    '对本株敏感且能到达此部位：' + options + '。用药前核对过敏史。';
+  return [...item.rows, row('用药提示', text)];
 }
 function makeOrder(S, id, sampledAt = S.t, outside = false) {
   const profile = S.microbiology;
@@ -56,39 +69,36 @@ function makeOrder(S, id, sampledAt = S.t, outside = false) {
   const common = [row('标本', source), row('采样前抗菌药', outside ? '门诊记录未使用' : antibiotics.length ? '已使用，可能降低检出机会' : '未记录')];
   const spread = 0.92 + 0.16 * draw(S, id + ':time', sampledAt);
   const stages = [];
-  function stage(hours, name, rows, urgent = false) {
-    stages.push({ at: sampledAt + Math.round(hours * spread * HOUR), name, rows: [...common, ...rows], urgent });
+  function stage(hours, name, rows, { urgent = false, medicationStage } = {}) {
+    const item = { at: sampledAt + Math.round(hours * spread * HOUR), name, rows: [...common, ...rows], urgent };
+    if (tutorial && medicationStage) item.medicationHint = { stage: medicationStage, drugs: micro.suggestions(profile, medicationStage) };
+    stages.push(item);
   }
   if (id === 'csf_culture') {
     const inflamed = profile?.siteId === 'meninges';
-    stage(preliminary, '脑脊液初报', [row('脑脊液常规', inflamed ? '白细胞明显升高，以中性粒细胞为主；蛋白升高，脑脊液／血糖比值降低' : '细胞数、蛋白和糖未见典型细菌性炎症组合', inflamed && '异常')], inflamed);
+    stage(preliminary, '脑脊液初报', [row('脑脊液常规', inflamed ? '白细胞明显升高，以中性粒细胞为主；蛋白升高，脑脊液／血糖比值降低' : '细胞数、蛋白和糖未见典型细菌性炎症组合', inflamed && '异常')], { urgent: inflamed });
   } else {
-    stage(preliminary, positive ? '初报阳性' : '阶段初报', [row('初步发现', positive ? profile.gram : '截至此时未见生长，培养继续。', positive && '阳性')], !!(positive && blood));
+    stage(preliminary, positive ? '初报阳性' : '阶段初报', [row('初步发现', positive ? profile.gram : '截至此时未见生长，培养继续。', positive && '阳性')], { urgent: !!(positive && blood) });
   }
   if (positive) {
-    const findings = [row('鉴定', profile.organismName)];
-    const empiric = tutorial && suggestionsForBed(S, profile, 'identified');
-    if (empiric) findings.push(row('用药提示', '该病原常见覆盖选项有' + empiric + '。本株药敏待回。'));
-    stage(identified, '菌种鉴定', findings);
+    stage(identified, '菌种鉴定', [row('鉴定', profile.organismName)], { medicationStage: 'identified' });
     const rows = [row('检出菌', profile.organismName)];
     for (const [drugId, category] of Object.entries(profile.susceptibility || {})) {
       const drug = root.SUBSTANCES?.byId(drugId);
       if (drug && ['S','I','R'].includes(category)) rows.push(row(drug.n, category));
     }
     rows.push(row('药敏释义', 'S 敏感；I 增加暴露后敏感；R 耐药。结合感染部位判读。'));
-    const targeted = tutorial && suggestionsForBed(S, profile, 'susceptibility');
-    if (targeted) rows.push(row('用药提示', '对本株敏感且能到达此部位：' + targeted + '。用药前核对过敏史。'));
-    stage(terminal, '培养及药敏终报', rows);
+    stage(terminal, '培养及药敏终报', rows, { medicationStage: 'susceptibility' });
   } else {
     stage(blood ? 24 : terminal, '培养终报', [row('最终结果', '本份标本未检出致病菌。请结合感染部位、采样时机和临床反应判断。')]);
   }
   return { readyAt: stages[0].at, done: false, sampledAt, outside, stageIndex: 0, stages };
 }
-function release(order, id, now, addReport) {
+function release(order, id, now, addReport, documentedAllergy = false) {
   while (!order.done && order.readyAt <= now) {
     const item = order.stages[order.stageIndex++];
     addReport({ type: id, kind: 'lab', name: tests[id].name + ' · ' + item.name, sampledAt: order.sampledAt,
-      reportedAt: item.at, rows: item.rows, values: {} }, item.urgent);
+      reportedAt: item.at, rows: reportRows(item, documentedAllergy), values: {} }, item.urgent);
     order.done = order.stageIndex === order.stages.length;
     if (!order.done) order.readyAt = order.stages[order.stageIndex].at;
   }
@@ -98,7 +108,7 @@ function clinicOrder(S) {
   S.tests.urine_culture = makeOrder(S, 'urine_culture', -3 * HOUR, true);
   S.log.push(['入院', '门诊三小时前已留尿培养，可在报告中查看进度。', 'info', 0]);
 }
-const api = { tests, makeOrder, release, clinicOrder };
+const api = { tests, makeOrder, release, clinicOrder, hasDocumentedAllergy };
 root.CLINICAL_CULTURES = api;
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

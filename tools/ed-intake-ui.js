@@ -52,7 +52,7 @@ async function checkLavageOrder(page) {
   }, seconds);
   const interview = await page.evaluate(() => {
     const game = window.__LIFE_GAME;
-    game.startCase(window.CASEGEN.generate(6, 502), true, 6);
+    game.startCase(window.CASEGEN.generate(6, 502, ['apap']), true, 6);
     const { S } = game;
     const chart = window.INTAKE.view(S);
     for (const source of chart.sources.filter(item => item.available)) {
@@ -111,7 +111,8 @@ async function checkSpecialtyIntake(page) {
   });
   await enterWard(page, { admit: true });
   const seventh = await admissionKey(page);
-  assert.deepEqual(seventh.cases, ['nstemi', 'bph', 'asthma']);
+  assert.deepEqual(seventh.cases, ['nstemi', 'bph'], '二级专科病例只合并一种伴病');
+  assert.equal(await page.evaluate(() => window.__LIFE_GAME.S.cas.tier), 2);
   const currentVersion = await page.evaluate(() => window.CASEGEN.VERSION);
   assert.deepEqual([seventh.seed, seventh.genVersion, seventh.diff, seventh.intakeDifficulty, seventh.known], [212, currentVersion, 7, 7, 0]);
 
@@ -589,9 +590,8 @@ async function checkExpertGuidance(page) {
   const message = page.locator('#mText');
   const ask = page.locator('#btnAsk');
   const guidance = page.locator('#levelPill');
-  await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(6, 123), true));
+  await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(6, 123, ['sepsis']), true, 6));
   await page.locator('#admissionIntro').click();
-  await page.evaluate(() => { window.__LIFE_GAME.S.map = 50; });
   await ask.click();
   assert.match(await message.innerText(), /提示血压过低/);
   await guidance.click();
@@ -600,7 +600,7 @@ async function checkExpertGuidance(page) {
   assert.equal(await ask.isVisible(), false);
   assert.equal(await message.textContent(), '');
 
-  await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(3, 123), true));
+  await page.evaluate(() => window.__LIFE_GAME.startCase(window.CASEGEN.generate(3, 123), true, 3));
   await page.locator('#admissionIntro').click();
   await page.evaluate(() => {
     window.dispatchEvent(new Event('pagehide'));

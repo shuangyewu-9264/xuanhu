@@ -5413,9 +5413,7 @@ function dischargeCheck(S) {
   if (!Number.isFinite(S.hr)) bad.push('需复测心率');
   else if (hr < hrMin || hr > hrMax) add(`心率 ${hr} 次/分，出院目标 ${heartRateTarget}`,
     S.bodyPhysiology?.pediatric ? hr < hrMin - 10 || hr > hrMax + 10 : hr < 45 || hr > 130);
-  if (S.bodyPhysiology?.pediatric && !S.vent && (Math.round(S.rr) < rrMin || Math.round(S.rr) > rrMax)) {
-    add(`呼吸 ${Math.round(S.rr)} 次/分，出院目标 ${rrMin}–${rrMax} 次/分`, S.rr < rrMin - 5 || S.rr > rrMax + 8);
-  }
+
   if (!Number.isFinite(S.spo2) || isArrest(S)) bad.push('需确认室内空气下 SpO₂ ≥94%');
   else if (S.spo2 < 94) add(`SpO₂ ${S.spo2.toFixed(1)}%，出院目标为室内空气下 ≥94%`, S.spo2 < 90);
   if (S.vent) add('仍需机械通气', true);
@@ -5443,11 +5441,14 @@ function dischargeCheck(S) {
   } else if (circulationObservation?.phase === 'legacy') {
     observationDeadlines.push(circulationObservation.endsAt);
   }
-  const minRespirations = opioid ? 12 : 10;
+  const pediatric = S.bodyPhysiology?.pediatric;
+  const minRespirations = pediatric ? rrMin : opioid ? 12 : 10;
+  const maxRespirations = pediatric ? rrMax : 22;
   const respirations = Math.round(S.rr);
   if (!Number.isFinite(S.rr)) bad.push('需复测呼吸频率');
-  else if (respirations < minRespirations || respirations > 22) {
-    add(`呼吸 ${respirations} 次/分，出院目标 ${minRespirations}–22 次/分`, respirations < 8 || respirations > 35);
+  else if (respirations < minRespirations || respirations > maxRespirations) {
+    const severe = pediatric ? S.rr < rrMin - 5 || S.rr > rrMax + 8 : respirations < 8 || respirations > 35;
+    add(`呼吸 ${respirations} 次/分，出院目标 ${minRespirations}–${maxRespirations} 次/分`, severe);
   }
   if (!Number.isFinite(S.temp)) bad.push('需复测体温');
   else if (S.temp < 36 || S.temp > 37.8) add(`体温 ${S.temp.toFixed(1)}℃（出院范围 36.0–37.8℃）`, temperatureStatus(S.temp) === 'crit');
@@ -5902,13 +5903,11 @@ function orderTest(S, id) {
 }
 
 function pollTests(S) {
+  const cultures = [];
   for (const [id, order] of Object.entries(S.tests)) {
     if (order.done || S.t < order.readyAt || !Object.hasOwn(TESTS, id)) continue;
     if (TESTS[id].staged && order.stages) {
-      CULTURES.release(order, id, S.t, (data, urgent) => {
-        const report = appendReport(S, data);
-        S.log.push([fmt(data.reportedAt), report.name, urgent ? 'crit' : 'good', data.reportedAt, report.id]);
-      });
+      cultures.push([id, order]);
       continue;
     }
     let reportId;
@@ -5934,6 +5933,14 @@ function pollTests(S) {
     order.done = true;
     delete order.sample;
     S.log.push([fmt(S.t), `${TESTS[id].name} 结果已出`, 'good', S.t, reportId]);
+  }
+  if (!cultures.length) return;
+  const documentedAllergy = CULTURES.hasDocumentedAllergy(S);
+  for (const [id, order] of cultures) {
+    CULTURES.release(order, id, S.t, (data, urgent) => {
+      const report = appendReport(S, data);
+      S.log.push([fmt(data.reportedAt), report.name, urgent ? 'crit' : 'good', data.reportedAt, report.id]);
+    }, documentedAllergy);
   }
 }
 

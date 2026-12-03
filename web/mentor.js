@@ -35,6 +35,23 @@ const aorticImpulseHigh = S => S.aorticDissectionLoad > 0 && S.map >= 65 &&
 
 const dialysisForPotassium = S => S.k >= 6.5 || (S.k >= 5.5 && S.cr >= 300 && S.uo < 0.5);
 
+function knownCalciumElevation(S) {
+  const { ca, totalCalcium } = root.LIFE?.knownResults?.(S) ?? {};
+  const sampledAt = result => result?.sampledAt ?? result?.reportedAt ?? -Infinity;
+  if (ca && sampledAt(ca) >= sampledAt(totalCalcium)) return ca.value >= 1.45;
+  return totalCalcium ? totalCalcium.value >= 2.8 : null;
+}
+
+function stableForCalciumReview(S) {
+  const { sys, map } = root.LIFE?.bp?.(S) ?? S;
+  return sys >= 90 && map >= 65 && S.spo2 >= 92 && S.rr >= 10 && S.rr <= 30 &&
+    S.gcs >= 13 && S.hr >= 45 && S.hr <= 130 && S.rhythm === 'sinus';
+}
+
+function knownAdrenalReplacement(S) {
+  return (S.intake?.known || []).some(fact => /长期.*氢化可的松|类固醇急救卡|原发性肾上腺功能减退/.test(fact.text));
+}
+
 /* ---------- 各病例的规则 ---------- */
 const RULES = {
   cystitis: [
@@ -70,8 +87,12 @@ const RULES = {
     { id:'csf', when:S => !S.tests.csf_culture, c:'需要判断脑脊液检查时机', d:'先评估腰穿安全性', s:'安全时送脑脊液常规与培养，病情不稳时优先救治' },
   ],
   adrenalCrisis: [
-    { id:'replacement', when:S => S.adrenalDeficit > 0.35, c:'低血压伴激素使用史', d:'考虑应激激素替代', s:'及时给予氢化可的松，同时补充等渗液体' },
-    { id:'metabolic', when:S => S.glu < 4 || S.na < 130 || S.k > 5.5, c:'血糖和电解质可能影响意识或心律', d:'查血糖、钠钾并处理异常', s:'低血糖立即补糖，持续复测并寻找诱因' },
+    { id:'replacement', priority:2, when:S => S.adrenalDeficit > 0.35 && knownAdrenalReplacement(S),
+      c:'急性发病前已有肾上腺激素替代记录', d:'考虑应激激素替代', s:'及时给予氢化可的松，同时补充等渗液体、测血糖并纠正低血糖' },
+    { id:'metabolic', priority:2, when:S => S.adrenalDeficit > 0.35 || S.glu < 4 || S.na < 130 || S.k > 5.5,
+      c:'循环和代谢异常需要尽快评估', d:'先测床旁血糖，复查血压和钠钾', s:'低血糖立即补糖，按灌注评估补液并复测，同时向家属核对用药' },
+    { id:'medicationHistory', priority:1, when:S => S.adrenalDeficit > 0.35 && !knownAdrenalReplacement(S),
+      c:'呕吐或急性发病可打乱原有用药', d:'请家属核对常用药和末次服药时间', s:'查看随身药卡，问清漏服、停药和服药后呕吐的经过' },
   ],
   highK: [
     { id:'ca', when: S => S.k >= 6.3 && S.t > S.caProtectUntil,
@@ -319,6 +340,10 @@ const RULES = {
   pancreatitis: [
     { id:'fluid', when: S => S.vol < 4.0,
       c:'第三间隙丢失，有效循环血量不足', d:'先补液', s:'生理盐水 1000 mL 快速静滴，留置导尿看尿量' },
+    { id:'reviewCalcium', priority:1, when:S => stableForCalciumReview(S) && !S.tests?.poct_ica && !S.tests?.total_calcium && knownCalciumElevation(S) === null,
+      c:'上腹痛和呕吐需要进一步检查', d:'补查血钙、肾功能和胰脂肪酶', s:'可查血清总钙与白蛋白，或在床旁测离子钙' },
+    { id:'highCalcium', priority:1, when:S => stableForCalciumReview(S) && knownCalciumElevation(S) === true,
+      c:'检查已发现血钙升高', d:'核对离子钙、容量和肾功能，持续复测', s:'评估补液反应。症状明显且离子钙显著升高时，可评估短期降钙素及后续持续降钙方案' },
     { id:'pain', when: S => S.hr > 110,
       c:'疼痛与低容量都在推心率', d:'补容量的同时镇痛', s:'吗啡 5 mg 静推（注意呼吸抑制）' },
   ],
@@ -572,7 +597,7 @@ function hints(S) {
     list.push({ id:'dialysis', c:'当前血钾或排钾风险需要复评',
       d:'考虑体外清除血钾', s:'复查血钾、心电和尿量，评估血液透析' });
   }
-  return list;
+  return list.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
 }
 
 function advise(S, level) {

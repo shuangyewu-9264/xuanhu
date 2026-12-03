@@ -298,8 +298,20 @@ async function testEmergencyAssessmentRefresh(page) {
 }
 
 async function openWangDischargeAssessment(page, difficulty) {
-  await page.evaluate(level => window.__LIFE_GAME.startCase(CASEGEN.generate(level, 301448536), true, level), difficulty);
-  await page.locator('#admissionIntro').click();
+  const consult = await page.evaluate(level => {
+    // 按原会诊版本重建王雪的高血压急症，后续病种池变化不会改变待复评的体征。
+    const cas = CASEGEN.generateVersion(level, 301448536, 17);
+    return SHARE.make({ cas, patient: cas.patient });
+  }, difficulty);
+  await page.locator('#lobby [data-act="consult"]').click();
+  await page.locator('#cIn').fill(consult);
+  await page.locator('#cParse').click();
+  await page.locator('#cTake').click();
+  const admission = await page.evaluate(() => {
+    const { S } = window.__LIFE_GAME;
+    return { difficulty: S.intake.difficulty, hasHypertensiveEmergency: S.cas.cases.includes('htnEmergency') };
+  });
+  assert.deepEqual(admission, { difficulty, hasHypertensiveEmergency: true });
   await page.locator('#btnMenu').click();
   await page.locator('#sheet.on').getByText('出院评估', { exact: true }).click();
   assert.equal(await page.locator('#detail.on #dSub').innerText(), '王雪');

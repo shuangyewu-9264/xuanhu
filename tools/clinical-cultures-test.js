@@ -3,6 +3,7 @@ require('../prototype/substances');
 const G = require('../prototype/generator');
 const E = require('../prototype/engine');
 const C = require('../prototype/clinical-cultures');
+const INTAKE = require('../prototype/intake');
 
 function patient(id, difficulty, seed) {
   const cas = G.generate(difficulty, seed, [id]);
@@ -53,6 +54,44 @@ for (const level of [1, 5, 6, 7]) {
   assert.ok(reports[2].rows.some(r => r.label === '头孢曲松' && ['S','R'].includes(r.value)));
   assert.equal(reports[2].rows.some(r => r.label === '用药提示'), level <= 5);
   assert.doesNotMatch(reports[2].rows.find(r => r.label === '用药提示')?.value ?? '', /呋喃妥因/);
+}
+{
+  const bed = E.create(G.generate(5, 909));
+  INTAKE.init(bed);
+  const order = collect(bed, 'urine_culture');
+  bed.t = order.readyAt;
+  E.pollTests(bed);
+  collect(bed, 'penicillin_skin');
+  assert.equal(C.hasDocumentedAllergy(bed), false);
+  bed.t = order.readyAt;
+  E.pollTests(bed);
+  assert.equal(E.knownResults(bed).penicillinSkinPositive.value, 1);
+  const reports = finish(bed, 'urine_culture');
+  for (const report of reports.slice(1)) {
+    const hint = report.rows.find(r => r.label === '用药提示').value;
+    assert.match(hint, /左氧氟沙星/);
+    assert.doesNotMatch(hint, /头孢|哌拉西林|美罗培南/);
+  }
+  assert.equal(reports[2].rows.find(r => r.label === '头孢曲松').value, 'S');
+}
+{
+  const bed = E.create(G.generate(5, 909));
+  INTAKE.init(bed);
+  const order = collect(bed, 'urine_culture');
+  bed.t = order.stages[1].at;
+  E.pollTests(bed);
+  assert.match(E.reports(bed, 'urine_culture').at(-1).rows.find(r => r.label === '用药提示').value, /头孢曲松/);
+  assert.equal(INTAKE.ask(bed, 'patient', 'allergies').status, 'learned');
+  const legacyOrder = JSON.parse(JSON.stringify(order));
+  delete legacyOrder.stages[2].medicationHint;
+  legacyOrder.stages[2].rows.push({ label: '用药提示', value: '对本株敏感且能到达此部位：头孢曲松。用药前核对过敏史。' });
+  bed.tests.urine_culture = JSON.parse(JSON.stringify(order));
+  const final = finish(bed, 'urine_culture').at(-1);
+  assert.doesNotMatch(final.rows.find(r => r.label === '用药提示').value, /头孢|哌拉西林|美罗培南/);
+  assert.equal(final.rows.find(r => r.label === '头孢曲松').value, 'S');
+  bed.tests.urine_culture = legacyOrder;
+  const legacy = finish(bed, 'urine_culture').at(-1);
+  assert.deepEqual(legacy.rows, final.rows.filter(r => r.label !== '用药提示'));
 }
 {
   const bed = patient('influenza', 3, 45);

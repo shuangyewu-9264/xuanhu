@@ -33,6 +33,7 @@ const GEN = load('generator.js');
 const E = load('engine.js');
 const D = load('diagnosis.js');
 const H = load('handbook.js');
+const Intake = load('intake.js');
 const SI = load('signs.js');
 
 /* ---------------- 断言 ---------------- */
@@ -93,6 +94,8 @@ const EXPECT = {
   htnEmergency: '高血压急症', hyponatremia: '低钠血症', pe: '急性肺栓塞',
   co: '一氧化碳中毒', aki: '急性肾损伤', tbi: '颅内血肿伴颅压升高',
   ectopic: '失血性休克', trauma: '失血性休克',
+  tamponade: '急性心包填塞', seizure: '癫痫持续状态', stemi: '急性 ST 段抬高型心肌梗死', bph: '急性尿潴留',
+  communityPneumonia: '社区获得性肺炎',
 };
 const KEYWORD = {
   highK: '高钾', dka: '酮症酸中毒', bleed: '出血', sepsis: '感染性休克',
@@ -158,6 +161,22 @@ check(exposed.coHb > 0.10 && D.classify(exposed).primaryId === 'co', '未经治�
 const febrile = E.create(GEN.generate(5, 7932, ['heatstroke']));
 Object.assign(febrile, { infection:0, temp:40, map:58, hr:120, lac:4.0 });
 check(!D.classifyAll(febrile, 0).some(dx => dx.primaryId === 'septicShock'), '感染负荷为零的发热和低灌注不能单独归类为感染性休克');
+for (const difficulty of [5, 6]) {
+  for (const [seed, infection] of [[380, 'influenza'], [10, 'communityPneumonia']]) {
+    const S = E.create(GEN.generate(difficulty, seed));
+    check(S.cas.cases.includes('hhs') && S.cas.cases.includes(infection) && E.bp(S).map < 65,
+      `N${difficulty} 种子 ${seed} 复现感染与高渗脱水并存的低灌注`);
+    check(!D.classifyAll(S).some(dx => dx.primaryId === 'septicShock'),
+      `N${difficulty} 种子 ${seed} 的高渗脱水不应仅因伴发感染就归类为感染性休克`);
+  }
+}
+const septicShock = D.classifyAll(E.create('sepsis')).find(dx => dx.primaryId === 'septicShock');
+check(septicShock?.evidence.some(item => item.includes('乳酸')) && septicShock.evidence.every(item => !item.includes('感染负荷')),
+  '确认感染性休克仍可识别，诊断证据只显示可测指标');
+const combinedShock = E.create(GEN.generate(6, 51));
+check(combinedShock.cas.cases.includes('sepsis') && combinedShock.cas.cases.includes('dka') &&
+  D.classifyAll(combinedShock).some(dx => dx.primaryId === 'septicShock'),
+  '严重感染与酮症酸中毒并存时仍应识别感染性休克');
 
 for (let i = 1; i <= 20; i++) {
   const seed = i * 7919 + 13;
@@ -165,9 +184,14 @@ for (let i = 1; i <= 20; i++) {
   try {
     C = GEN.generate(5, seed);
     S0 = E.create(C);
+    Intake.init(S0);
     dx0 = D.classify(S0);
     S1 = E.create(GEN.generate(5, seed));   // 重新生成，保证 t=0 没被推进
+    Intake.init(S1);
+    if (C.cases.includes('stemi')) E.orderTest(S1, 'ecg');
+    if (C.cases.includes('seizure')) E.examine(S1, 'neuro');
     advance(S1, 600);
+    E.pollTests(S1);
     dx1 = D.classify(S1);
   } catch (e) {
     check(false, `seed ${seed} 运行失败：${e.message}`);
@@ -198,6 +222,79 @@ console.log('');
 console.log(`汇总：非空 ${nonEmpty}/20 · 完全匹配 ${exact} · 并发症/同义 ${approx} · 需核对 ${mismatch} · 结构异常 ${shapeBad}`);
 check(nonEmpty === 20, `主诊断非空应为 20 例，实际 ${nonEmpty}`);
 check(shapeBad === 0, `返回结构异常 ${shapeBad} 例`);
+
+section('自然病例证据与手册归档');
+const findsDiagnosis = (S, id) => D.classifyAll(S, 0.70).find(item => item.primaryId === id);
+
+const tamponade = E.create(GEN.generate(5, 7932));
+check(D.classify(tamponade).primaryId === 'tamponade' && E.bp(tamponade).map < 65,
+  '种子 7932 按旧预期缺项修正为急性心包填塞');
+E.orderTest(tamponade, 'ecg');
+advance(tamponade, 301);
+E.pollTests(tamponade);
+check(E.reports(tamponade, 'ecg').at(-1)?.values.acuteStElevation === 0 && !findsDiagnosis(tamponade, 'stemi'),
+  '低灌注且没有 ST 段抬高时不记录 STEMI');
+
+const convulsing = E.create(GEN.generate(5, 95041));
+E.examine(convulsing, 'neuro');
+check(!findsDiagnosis(convulsing, 'seizure'), '单次查体不足以确定抽搐持续时间');
+Intake.init(convulsing);
+const prolonged = findsDiagnosis(convulsing, 'seizure');
+check(prolonged?.evidence.some(text => text.includes('至少 5 分钟')) && D.classify(convulsing).primaryId === 'seizure',
+  '种子 95041 的目击交接和神经查体应识别癫痫持续状态');
+E.examine(convulsing, 'abdomen');
+check(!findsDiagnosis(convulsing, 'urinaryRetention'), '单独膀胱充盈不足以确认尿潴留');
+E.ACTIONS.catheter.apply(convulsing);
+const drained = findsDiagnosis(convulsing, 'urinaryRetention');
+check(drained?.evidence.some(text => text.includes('引流潴留尿液')), '明确导出潴留尿液后记录为急性尿潴留');
+
+const shortConvulsion = E.create(GEN.generate(5, 95041));
+Intake.init(shortConvulsion);
+shortConvulsion.intake.chief = { section:'chief', text:'目击一次抽搐，持续约 1 分钟' };
+shortConvulsion.intake.known = [];
+check(!findsDiagnosis(shortConvulsion, 'seizure'), '目击单次短暂抽搐不足以判断持续状态');
+
+const retention = E.create(GEN.generate(5, 95041, ['bph']));
+Intake.init(retention);
+E.examine(retention, 'abdomen');
+check(findsDiagnosis(retention, 'urinaryRetention')?.evidence.some(text => text.includes('无法自行排尿')),
+  '有无法自行排尿的病史及充盈膀胱查体即可记录尿潴留');
+E.ACTIONS.catheter.apply(tamponade);
+check(!findsDiagnosis(tamponade, 'urinaryRetention'), '常规导尿或休克少尿不足以判断尿潴留');
+
+const infarct = E.create(GEN.generate(5, 150474));
+Intake.init(infarct);
+const ecgReady = E.orderTest(infarct, 'ecg');
+check(!findsDiagnosis(infarct, 'stemi'), '种子 150474 在心电图回报前无明确 STEMI 证据');
+advance(infarct, ecgReady - infarct.t + 1);
+E.pollTests(infarct);
+const stemi = findsDiagnosis(infarct, 'stemi');
+check(stemi?.evidence.some(text => text.includes('相邻导联 ST 段抬高')) && !findsDiagnosis(infarct, 'nstemi'),
+  '种子 150474 的 12 导联显示 ST 段抬高后归档为 STEMI');
+
+const rightVentricular = E.create(GEN.generate(7, 20, ['inferiorRvMi']));
+const standardEcgReady = E.orderTest(rightVentricular, 'ecg');
+const rightEcgReady = E.orderTest(rightVentricular, 'right_ecg');
+advance(rightVentricular, Math.max(standardEcgReady, rightEcgReady) - rightVentricular.t + 1);
+E.pollTests(rightVentricular);
+check(findsDiagnosis(rightVentricular, 'inferiorRvMi') && !findsDiagnosis(rightVentricular, 'stemi') && !findsDiagnosis(rightVentricular, 'nstemi'),
+  '下壁和右胸导联证据齐全时只记录下壁 STEMI 合并右室梗死');
+
+const nonElevated = E.create(GEN.generate(7, 20, ['nstemi']));
+E.orderTest(nonElevated, 'ecg');
+for (let sample = 0; sample < 2; sample++) {
+  const ready = E.orderTest(nonElevated, 'troponin');
+  advance(nonElevated, ready - nonElevated.t + 1);
+  E.pollTests(nonElevated);
+}
+check(findsDiagnosis(nonElevated, 'nstemi') && !findsDiagnosis(nonElevated, 'stemi'),
+  'ST 段压低伴动态肌钙蛋白升高时仍只记录 NSTEMI');
+
+for (const [S, diagnosis] of [[convulsing, prolonged], [convulsing, drained], [infarct, stemi]]) {
+  if (!diagnosis) continue;
+  H.record(H.fromCase(S, diagnosis));
+  check(H.has(diagnosis.primary), `行医手册保存已有明确证据的${diagnosis.primary}`);
+}
 
 /* ---------------- 2. 手册累计 ---------------- */
 section('2. 行医手册：治好 / 治死 / 中途放弃 / 出院失败');

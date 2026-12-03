@@ -1,8 +1,10 @@
 ﻿/* 提示可达性审计：上级医师的每条建议必须指向游戏里真实存在的操作/药物 */
+const assert = require('node:assert/strict');
 require('../prototype/substances.js');
 require('../prototype/generator.js');
 require('../prototype/mentor.js');
 const E = require('../prototype/engine.js');
+const Intake = require('../prototype/intake.js');
 const G = globalThis.CASEGEN, M = globalThis.MENTOR, SUB = globalThis.SUBSTANCES;
 
 /* 未实现的医疗概念（若出现在提示里，说明玩家照做会找不到入口） */
@@ -41,3 +43,47 @@ for (const m of G.MODULES) {
 console.log(`提示审计：检查 ${checked} 条提示/规则`);
 if (hits.length) { hits.forEach(h => console.log('  ✗', h)); process.exit(1); }
 console.log('✓ 所有提示都指向可执行的操作或药物');
+
+function advance(S, until) {
+  while (S.running && S.t < until) {
+    E.tick(S, 1);
+    G.step(S, 1, E);
+  }
+  E.pollTests(S);
+}
+
+for (const difficulty of [1, 5, 6]) {
+  const S = E.create(G.generate(difficulty, 301));
+  assert.equal(M.advise(S, 'learning').id, 'fluid', '入院低灌注时先给循环处置提示');
+  advance(S, 180);
+  const before = M.advise(S, 'learning');
+  assert.doesNotMatch(before.text, /血钙升高|降钙素|甲状旁腺/);
+  if (difficulty >= 5) assert.match(before.text, /补查血钙/);
+  const readyAt = E.orderTest(S, 'poct_ica');
+  assert.notEqual(M.advise(S, 'learning').id, 'highCalcium');
+  advance(S, readyAt);
+  assert.ok(E.knownResults(S).ca);
+  if (difficulty === 1) {
+    assert.notEqual(M.advise(S, 'learning').id, 'highCalcium');
+  } else {
+    assert.match(M.advise(S, 'learning').text, /血钙升高.*降钙素/);
+    assert.doesNotMatch(M.advise(S, 'attending').text, /降钙素/);
+    assert.equal(M.advise(S, 'expert').empty, true);
+    const stabilizedSpo2 = S.spo2;
+    S.spo2 = 82;
+    assert.notEqual(M.advise(S, 'learning').id, 'highCalcium', '重度低氧时暂停非即时处置的血钙提示');
+    S.spo2 = stabilizedSpo2;
+    S.ca = 1.18;
+    advance(S, E.orderTest(S, 'total_calcium'));
+    assert.ok(E.knownResults(S).totalCalcium.value < 2.8);
+    assert.notEqual(M.advise(S, 'learning').id, 'highCalcium', '较新的总钙复测优先于先前的离子钙结果');
+  }
+}
+
+const combined = E.create(G.generate(6, 109));
+Intake.init(combined);
+assert.deepEqual(combined.cas.cases, ['cellulitis', 'adrenalCrisis']);
+assert.equal(M.advise(combined, 'learning').id, 'metabolic');
+assert.doesNotMatch(M.advise(combined, 'learning').text, /氢化可的松/);
+assert.equal(Intake.ask(combined, 'records', 'medications').status, 'learned');
+assert.match(M.advise(combined, 'learning').text, /氢化可的松.*纠正低血糖/);

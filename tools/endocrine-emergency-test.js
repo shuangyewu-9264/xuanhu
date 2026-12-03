@@ -156,6 +156,36 @@ const admitHypercalcemia = () => E.create(highCalciumCase, patient);
 }
 
 {
+  const combined = admitHypercalcemia();
+  const durableOnly = admitHypercalcemia();
+  const reboundIssue = S => E.dischargeCheck(S).reasons.some(reason => /快速降钙后仍需复评/.test(reason));
+  for (const S of [combined, durableOnly]) {
+    S.ca = 1.97;
+    S.gfr = 85;
+    assert.equal(E.give(S, 'zoledronicAcid', 4, '静滴'), 4);
+  }
+  combined.t = 90 * minute;
+  assert.equal(E.give(combined, 'calcitonin', 4, '肌注'), 4);
+  for (const S of [combined, durableOnly]) {
+    S.t = 102 * minute;
+    Endocrine.advanceCalcium(S, 0, E);
+  }
+  assert.ok(durableOnly.ca <= 1.45 && Endocrine.totalCalcium(durableOnly) <= 2.8);
+  assert.ok(combined.ca < durableOnly.ca);
+  assert.equal(reboundIssue(combined), false, '持久药效足够时，降钙素的附加效应不应阻塞出院');
+
+  const shortOnly = admitHypercalcemia();
+  shortOnly.ca = 1.42;
+  shortOnly.albumin = 42;
+  assert.ok(Endocrine.totalCalcium(shortOnly) > 2.8);
+  assert.equal(E.give(shortOnly, 'calcitonin', 4, '肌注'), 4);
+  shortOnly.t = 12 * minute;
+  Endocrine.advanceCalcium(shortOnly, 0, E);
+  assert.ok(Endocrine.totalCalcium(shortOnly) <= 2.8);
+  assert.equal(reboundIssue(shortOnly), true, '只在短效药覆盖下达标的总钙需复评');
+}
+
+{
   const catalog = new Set(Dx.catalog().map(entry => entry.id));
   for (const id of ['cystitis', 'pyelonephritis', 'communityPneumonia', 'cellulitis', 'skinAbscess', 'influenza',
     'obstructivePyelonephritis', 'bacterialMeningitis', 'adrenalCrisis']) {

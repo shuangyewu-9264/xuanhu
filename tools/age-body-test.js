@@ -150,6 +150,21 @@ assert.equal(T.bodyCategory(patient(19, 70, 180)), 'normal');
   assert.equal(detect(grown).bradycardia, undefined);
   assert.equal(detect(grown).bradypnea, undefined);
 
+  const child = E.create(G.generate(7, 19));
+  assert.equal(child.patient.age, 6);
+  const breathingReasons = reasons => reasons.filter(reason => reason.startsWith('呼吸 '));
+  child.rr = 26;
+  assert.deepEqual(breathingReasons(E.dischargeCheck(child).reasons), []);
+  child.rr = 31;
+  const borderline = E.dischargeCheck(child);
+  assert.deepEqual(breathingReasons(borderline.reasons), ['呼吸 31 次/分，出院目标 16–30 次/分']);
+  assert.deepEqual(breathingReasons(borderline.majorReasons), []);
+  child.rr = 40;
+  assert.equal(breathingReasons(E.dischargeCheck(child).majorReasons).length, 1);
+  const adultAtEighteen = healthy(adult);
+  adultAtEighteen.rr = 26;
+  assert.deepEqual(breathingReasons(E.dischargeCheck(adultAtEighteen).reasons), ['呼吸 26 次/分，出院目标 10–22 次/分']);
+
   const pressure = healthy(patient(7, 25, 124));
   const stroke = pressure.sv;
   pressure.svr = 10;

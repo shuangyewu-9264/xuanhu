@@ -569,12 +569,14 @@ function renderStates() {
 }
 
 /* ---------------- 抽屉 ---------------- */
+let refreshDrugConfig;
 function isCurrentPatient(st) {
   return !!st?.running && st === S && beds[activeIdx]?.S === st;
 }
 
 function openSheet(title, sub, rows, patient, expandedGroups) {
   stopObservation();
+  refreshDrugConfig = null;
   const list = $('#sheetList');
   const header = $('#sheetTitle');
   const sameMenu = $('#sheet').classList.contains('on') && header.dataset.title === title && header.dataset.subtitle === sub;
@@ -628,6 +630,7 @@ function renderSheetRows(list, rows, patient, expandedGroups, preserveFocus) {
 }
 let returnToLobby = false;
 function closeSheet() {
+  refreshDrugConfig = null;
   $('#sheet').classList.remove('on');
   $('#mask').classList.remove('on');
   returnToLobby = false;
@@ -1291,15 +1294,18 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
   let ri = Math.max(0, routes.findIndex(rt => rt.r === preferredRoute));
   let dose = routeDose(routes[ri]);
   const fmt = v => Number(v.toFixed(4)).toString();
+  const configuration = rt => ({
+    guide: E.medicationDoseGuide(patient, it.id, rt.r, dose),
+    infusion: ENDOCRINE_EMERGENCIES.adjustInfusionMinutes(patient, it.id, window.SUBSTANCES.infusionMinutesFor(rt, dose)),
+  });
 
   const render = () => {
     if (!isCurrentPatient(patient)) return;
     const rt = routes[ri];
-    const guide = E.medicationDoseGuide(patient, it.id, rt.r, dose);
+    const { guide, infusion } = configuration(rt);
     const reference = guide?.referenceDose || rt.d;
     const unavailable = guide?.unavailableReason;
     $('#sheetTitle').dataset.view = 'drug-config';
-    const infusion = ENDOCRINE_EMERGENCIES.adjustInfusionMinutes(patient, it.id, window.SUBSTANCES.infusionMinutesFor(rt, dose));
     const pump = rt.pumpHalfLife;
     const unit = rt.unit || it.unit;
     const minimum = rt.pumpStep ?? guide?.minDose ?? 0.01;
@@ -1349,7 +1355,7 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
         ${warn ? `<div class="note" style="margin-bottom:10px;color:var(--accent);background:var(--danger-bg)">${warn}</div>` : ''}
         <div class="note" style="margin-bottom:12px;font-size:11.5px">
           ${guide?.weightKg && !unavailable ? `<span data-weight-dose>${escapeHtml(guide.weightBasis || '体重')} ${fmt(guide.weightKg)} kg${guide.perKg != null ? ' · 参考 ' + fmt(guide.perKg) + ' ' + escapeHtml(guide.perKgUnit) : ''} · 本次${pump ? '泵速' : '总量'} ${fmt(guide.total)} ${escapeHtml(guide.totalUnit)}</span><br>` : ''}
-          ${guide?.indication ? escapeHtml(guide.indication) + '<br>' : ''}
+          ${guide?.indication && guide.indication !== unavailable ? escapeHtml(guide.indication) + '<br>' : ''}
           ${unavailable ? escapeHtml(unavailable) + '<br>' : ''}
           ${quote}${feeLabel} ${money(price)}${selfPay == null ? '' : ' · 预计新增自付 ' + money(selfPay)}<br>
           ${payment ? '游戏支付 · ' + payment + '<br>' : ''}
@@ -1397,10 +1403,17 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
     const execute = (event, action) => {
       if (!$('#sheetList').contains(event.currentTarget) || !$('#sheet').classList.contains('on') ||
           !hasCurrentSaveEpoch() || !isCurrentPatient(patient)) return;
-      if (action === 'apply' && event.currentTarget.hasAttribute('data-open-access')) {
-        if (E.accessState(patient).available) render();
-        else openRoutineAccess(patient, render, '返回给药');
-        return;
+      if (action === 'apply') {
+        const current = configuration(rt);
+        if (current.guide?.unavailableReason || current.infusion !== infusion) {
+          render();
+          return;
+        }
+        if (event.currentTarget.hasAttribute('data-open-access')) {
+          if (E.accessState(patient).available) render();
+          else openRoutineAccess(patient, render, '返回给药');
+          return;
+        }
       }
       const assessment = action === 'apply' && !currentRate && !pausedRate ? assessTreatment(patient, 'drug', it.id, { dose }) : null;
       const result = action === 'stop' ? E.stopPump(patient, it.id) : action === 'pause' ? E.pausePump(patient, it.id) :
@@ -1427,6 +1440,25 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
       giveButton.dataset.sameRate = String(!!sameRate);
       refreshDrugAccess(patient, giveButton);
     }
+    refreshDrugConfig = () => {
+      if (!giveButton.isConnected) return;
+      if (!isCurrentPatient(patient)) {
+        giveButton.disabled = true;
+        giveButton.removeAttribute('data-open-access');
+        return;
+      }
+      const next = configuration(rt);
+      if (next.guide?.unavailableReason !== unavailable || next.guide?.indication !== guide?.indication || next.infusion !== infusion) {
+        const list = $('#sheetList');
+        const position = list.scrollTop;
+        const focusId = list.contains(document.activeElement) ? document.activeElement.id : '';
+        render();
+        list.scrollTop = position;
+        if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
+      } else if (giveButton.dataset.orderLabel) {
+        refreshDrugAccess(patient, giveButton);
+      }
+    };
     giveButton.addEventListener('click', event => execute(event, 'apply'));
     $('#sheetList').querySelector('#dStop')?.addEventListener('click', event => execute(event, 'stop'));
     $('#sheetList').querySelector('#dPause')?.addEventListener('click', event => execute(event, 'pause'));
@@ -2270,6 +2302,7 @@ function openReportType(patient, type) {
   if (type === 'endoscopy') rows.push(['相关操作', ENDOSCOPY_ORDER_LINK]);
   openDetail(latest.name, patient.patient.name, rows, '');
   $('#detail').dataset.view = 'report-type';
+  $('#detail').dataset.reportType = type;
   if (type === 'endoscopy') connectEndoscopyOrderLink(patient);
 }
 
@@ -2940,12 +2973,12 @@ function openReports() {
   connectEndoscopyOrderLink(S);
 }
 
-function refreshOpenReports() {
+function refreshOpenReports(renderReports = openReports) {
   const card = $('#detail .card');
   const scroll = card.scrollTop;
   const expanded = new Set([...card.querySelectorAll('details[open]')].map(item => item.dataset.reportId));
   const focused = document.activeElement?.closest('details')?.dataset.reportId;
-  openReports();
+  renderReports();
   for (const item of card.querySelectorAll('details[data-report-id]')) {
     item.open = expanded.has(item.dataset.reportId);
     if (focused === item.dataset.reportId) item.querySelector('summary').focus({ preventScroll: true });
@@ -3133,7 +3166,12 @@ function loop(ts) {
     const checksOpen = $('#sheet').classList.contains('on');
     const checkGroup = checksOpen && $('#sheetTitle').dataset.testGroup;
     const checkSearch = checksOpen && $('#checkSearch')?.value.trim();
-    const reportsOpen = $('#detail').classList.contains('on') && $('#detail').dataset.view === 'reports';
+    const detail = $('#detail');
+    const detailView = detail.classList.contains('on') && detail.dataset.view;
+    const reportsOpen = detailView === 'reports';
+    const reportType = detailView === 'report-type' && detail.dataset.reportType;
+    const culture = E.TESTS[reportType]?.staged && S.tests[reportType];
+    const stageIndex = culture?.stageIndex;
     const pending = checkGroup || checkSearch || reportsOpen ? Object.values(S.tests).filter(order => !order.done) : [];
     const reportCount = S?.diagnosticReports?.length;
     for (const b of beds) { try { E.pollTests(b.S); } catch (e) {} }
@@ -3141,6 +3179,9 @@ function loop(ts) {
       if (checkGroup) openTestGroup(S, checkGroup);
       if (checkSearch) renderChecks(S);
       if (reportsOpen) refreshOpenReports();
+    }
+    if (culture && culture.stageIndex !== stageIndex && isCurrentPatient(S)) {
+      refreshOpenReports(() => openReportType(S, reportType));
     }
     const notices = [...emergencyAlerts];
     if (observation && (observationEnd || (observation.kind === 'steady' && E.dischargeCheck(S).ok))) {
@@ -3297,10 +3338,7 @@ function renderHUD() {
     const panel = $('#sheetTitle').dataset;
     if (panel.view === 'access') refreshAccessSheet(S);
     if (panel.view === 'chart') refreshOpenChart(S, panel.chartGroup);
-    if (panel.view === 'drug-config') {
-      const button = $('#dGo[data-order-label]');
-      if (button) refreshDrugAccess(S, button);
-    }
+    if (panel.view === 'drug-config') refreshDrugConfig?.();
     const skinButton = $('#sheetList [data-skin-test]');
     if (skinButton) refreshDrugSkinTest(S, skinButton);
     const accessTags = document.querySelectorAll('#sheetList [data-access-summary]');
@@ -3637,6 +3675,16 @@ function openOperationLog(patient) {
 }
 
 /* ---------------- 结束 / 复盘 ---------------- */
+function preAdmissionLogsFirst(entries) {
+  const preAdmission = [];
+  const ward = [];
+  for (const { row, time } of entries) {
+    if (time < 0) preAdmission.push({ row: [caseTime(time), ...row.slice(1)], time });
+    else ward.push(row);
+  }
+  return [...preAdmission.sort((a, b) => a.time - b.time).map(({ row }) => row), ...ward];
+}
+
 function buildTimeline(st) {
   const events = st.tl || [];
   const vitals = e => `${monitorPressureText(e)} · 心率 ${e.hr} · SpO₂ ${e.spo2 == null ? '无信号' : e.spo2 + '%'} · 血钾 ${e.k} · pH ${e.ph}`;
@@ -3648,7 +3696,7 @@ function buildTimeline(st) {
     byLabel.set(e.label, samples);
   }
   // 时间轴仅保留最近的处置快照，从最新日志向前匹配同名操作。
-  return st.log.slice().reverse().map(([stamp, message, , seconds, reportId, , deduction]) => {
+  const entries = st.log.slice().reverse().map(([stamp, message, , seconds, reportId, , deduction]) => {
     const samples = byLabel.get(message) || byLabel.get(String(message).slice(0, 40));
     const e = samples?.[samples.length - 1];
     const matched = e && (seconds == null || e.t === seconds) ? samples.pop() : null;
@@ -3656,8 +3704,9 @@ function buildTimeline(st) {
     const row = [time == null ? stamp : E.fmt(time), withScoreDeduction(displayInfusionReceipt(message), deduction)];
     if (matched) row.push(vitals(matched));
     if (reportId) row[3] = reportId;
-    return row;
+    return { row, time };
   }).reverse();
+  return preAdmissionLogsFirst(entries);
 }
 
 function closePatientOverlays() {
@@ -4081,6 +4130,7 @@ function archiveCase(st, wardCount) {
     病史复盘: INTAKE.debrief(st),
     检查报告: E.reports(st),
     培养待回: Object.entries(st.tests).filter(([, o]) => !o.done && o.stages).map(([id, order]) => ({ id, order })),
+    培养过敏已知: CLINICAL_CULTURES.hasDocumentedAllergy(st) || undefined,
     结案模拟秒: st.t,
     结案时间戳: Date.now(),
     入院记录: { chief: chart.chief, topics: chart.topics, known: chart.known, inquiries: chart.inquiries,
@@ -4161,10 +4211,13 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
   const labNow = (r.结案模拟秒 ?? 0) + Math.max(0, (Date.now() - (r.结案时间戳 ?? Date.now())) / 1000);
   const followupTime = Math.max(labNow, r.培养复阅时间 ?? 0);
   const cultureAddenda = [];
+  const documentedAllergy = r.培养过敏已知 ?? CLINICAL_CULTURES.hasDocumentedAllergy({
+    intake: r.入院记录, diagnosticReports: r.检查报告,
+  });
   let nextCulture = Infinity;
   for (const { id, order } of pendingCultures) {
     const copy = { ...order };
-    CLINICAL_CULTURES.release(copy, id, followupTime, data => cultureAddenda.push({ ...data, id: id + '-' + data.reportedAt }));
+    CLINICAL_CULTURES.release(copy, id, followupTime, data => cultureAddenda.push({ ...data, id: id + '-' + data.reportedAt }), documentedAllergy);
     if (!copy.done) nextCulture = Math.min(nextCulture, copy.readyAt);
   }
   cultureAddenda.sort((a, b) => a.reportedAt - b.reportedAt);
@@ -4215,11 +4268,11 @@ function openCaseRecord(r, retryCase = archivedCaseRetry(r)) {
     return (delta < 0 ? '−' : '+') + (magnitude < 0.01 && magnitude > 0 ? '<0.01' : String(+magnitude.toFixed(2)));
   };
   const scoreRows = breakdown ? [['基础分', breakdown.base], ...breakdown.items.map(x => [x.label, points(x.delta)])] : [];
-  const log = r.操作日志;
   const reports = r.检查报告 || (r.胸片报告 || []).map(film => ({
     ...film, name: '床旁胸片', kind: 'imaging', rows: [{ label: '影像所见', value: film.findings }],
   }));
   const byId = new Map(reports.map(report => [report.id, report]));
+  const log = r.操作日志 && preAdmissionLogsFirst(r.操作日志.map(row => ({ row, time: byId.get(row[3])?.reportedAt })));
   const renderLog = ([stamp, message, sample, reportId]) => {
     const report = byId.get(reportId);
     const receipt = report ? reportDetails(report, message) : escapeHtml(displayInfusionReceipt(message));
@@ -4528,7 +4581,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.6';
+const APP_VERSION = '1.62.7';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5681,6 +5734,11 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.7', notes: [
+    '培养单项报告会随阶段更新，低难度用药提示会核对回报时已记录的过敏资料。历史病历按入院前后排列培养记录。',
+    '儿童结案按适龄呼吸频率判断。降钙联合治疗后按实际短效药效评估血钙反跳，给药页会随复用间隔和通路变化更新。',
+    '修正感染合并高渗脱水时的休克归因。手册可据病史、查体或心电等记录收录持续惊厥、尿潴留和 ST 段抬高型心梗；带教与结案规范补全危象、高钙和感染病例提示。',
+  ] },
   { v: '1.62.6', notes: [
     '急诊加入尿路、肺部、皮肤软组织感染、流感和细菌性脑膜炎。病原、感染部位和是否完成引流共同影响疗效。',
     '微生物培养在数个模拟小时内分阶段回报；N1–N5 提供用药提示，N6 起阅读原始药敏。结案后可在原病历复阅补报。',
