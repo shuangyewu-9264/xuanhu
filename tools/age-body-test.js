@@ -1,0 +1,167 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const G = require('../prototype/generator');
+const E = require('../prototype/engine');
+const T = require('../prototype/traits');
+const SIGNS = require('../prototype/signs');
+
+function patient(age, weight, height, sex = '男') {
+  return { name: '测试患者', age, sex, height, weight };
+}
+
+function healthy(identity, options = {}) {
+  const { genVersion = 17, traits = [], init = {} } = options;
+  return E.create({ id: 'age-body-test', genVersion, traits, init: { ...G.BASE, ...init } }, identity);
+}
+
+function advance(S, minutes) {
+  for (let i = 0; i < minutes * 6; i++) E.tick(S, 10);
+  assert.ok(S.running);
+}
+
+const six = patient(6, 21, 116);
+const adolescent = patient(17, 62, 175);
+const adult = patient(18, 70, 172);
+assert.equal(T.childGrowthReference(6, '男').height, 116);
+assert.equal(T.childGrowthReference(6, '女').bmiObesity, 19.2);
+assert.equal(T.childGrowthReference(6, '男').bmiObesity, 18.5);
+assert.equal(T.bodyCategory(patient(6, 26, 116)), 'obesity');
+assert.equal(T.bodyCategory(patient(6, 26, 116, '女')), 'obesity');
+assert.equal(T.bodyCategory(patient(6, 18, 116)), 'normal');
+assert.equal(T.bodyCategory(patient(6, 15, 116)), 'severeThinness');
+assert.equal(T.bodyCategory(patient(19, 70, 180)), 'normal');
+
+{
+  const young = healthy(six);
+  const teen = healthy(adolescent);
+  const agedIn = healthy(adult);
+  advance(young, 20);
+  advance(teen, 20);
+  advance(agedIn, 20);
+  assert.ok(young.vol > 1.4 && young.vol < 1.9);
+  assert.ok(young.co < teen.co && young.do2Crit < teen.do2Crit);
+  assert.ok(young.hr > teen.hr && young.rr > teen.rr && young.vt < teen.vt);
+  assert.equal(E.patientVitalRanges(young).systolicMin, 82);
+  assert.equal(E.patientVitalRanges(teen).systolicMin, 90);
+  assert.equal(E.patientVitalRanges(agedIn).hrMax, 119);
+  for (const patient of [young, teen, agedIn]) {
+    assert.ok(patient.paco2 > 35 && patient.paco2 < 46, '自由呼吸时 PaCO₂ 处于同一生理范围');
+    assert.ok(patient.na > 137 && patient.na < 143);
+    assert.ok(E.dischargeCheck(patient).ok);
+  }
+
+  young.gcs = 8;
+  E.ACTIONS.intubate.apply(young);
+  assert.ok(young.vent);
+  assert.ok(E.setVentilatorSettings(young, { fio2: 0.21 }));
+  const ventilating = E.ventilatorSettings(young);
+  assert.ok(ventilating.targetTidalVolume > 115 && ventilating.targetTidalVolume < 155);
+  assert.ok(ventilating.rate > 14);
+  advance(young, 15);
+  assert.ok(young.paco2 > 34 && young.paco2 < 46);
+  assert.ok(young.spo2 > 95);
+
+  const saved = JSON.parse(JSON.stringify({ ...young, cas: undefined }));
+  const restored = Object.assign(E.create(young.cas, six), saved);
+  E.restorePatient(restored, saved);
+  assert.equal(restored.vol, young.vol);
+  assert.equal(restored.rbcMass, young.rbcMass);
+  assert.equal(E.ventilatorSettings(restored).targetTidalVolume, ventilating.targetTidalVolume);
+}
+
+{
+  const lighter = healthy(patient(45, 43, 172));
+  const reference = healthy(patient(45, 70, 172));
+  const heavier = healthy(patient(45, 112, 172));
+  assert.ok(lighter.vol < reference.vol && heavier.vol > reference.vol);
+  assert.ok(heavier.vol / reference.vol < heavier.patient.weight / reference.patient.weight);
+  for (const patient of [lighter, reference, heavier]) {
+    patient.vol -= 1;
+    patient.rbcMass -= patient.hb;
+    advance(patient, 2);
+  }
+  assert.ok(lighter.map < reference.map && reference.map < heavier.map, '相同绝对失血量对较小循环储量的影响更大');
+
+  const earlier = healthy(patient(45, 112, 172), { genVersion: 16 });
+  const earlierReference = healthy(patient(45, 70, 172), { genVersion: 16 });
+  assert.equal(earlier.vol, earlierReference.vol, '旧版病例沿用原体型量纲');
+}
+
+{
+  assert.equal(T.frailtyChance(64), 0);
+  assert.ok(T.frailtyChance(65) > 0 && T.frailtyChance(87) < 1);
+  assert.ok(T.frailtyChance(87) > T.frailtyChance(65));
+  const frailty = T.byId('elderly_frailty');
+  const identity = patient(78, 70, 172);
+  const init = { vol: 3.2, contractility: 0.70 };
+  const robust = healthy(identity, { init });
+  const frail = healthy(identity, { init, traits: [frailty] });
+  assert.equal(robust.map, frail.map, '同年龄健康状态不被衰弱固定钳制');
+  advance(robust, 12);
+  advance(frail, 12);
+  assert.ok(frail.compReserve < robust.compReserve);
+
+  let frailCount = 0;
+  let olderCount = 0;
+  const adultShapes = new Set();
+  const childAges = new Set();
+  for (let seed = 0; seed < 1000; seed++) {
+    const generated = G.generate(7, seed);
+    if (generated.patient.age < 18) childAges.add(generated.patient.age);
+    else adultShapes.add(T.bodyCategory(generated.patient));
+    if (generated.patient.age >= 65) {
+      olderCount++;
+      if (generated.traits.some(trait => trait.id === frailty.id)) frailCount++;
+    }
+  }
+  assert.ok(childAges.has(6) && childAges.has(17));
+  assert.ok(adultShapes.has('severeThinness') && adultShapes.has('obesity'));
+  assert.ok(frailCount > 5 && frailCount < olderCount / 2);
+}
+
+{
+  const asthma = E.create(G.generateVersion(7, 154, 17));
+  const grown = healthy(patient(45, 70, 172));
+  const detect = S => Object.fromEntries(SIGNS.detect(S).map(sign => [sign.id, sign]));
+  assert.equal(asthma.patient.age, 7);
+  assert.equal(E.snapshot(asthma).hr, 135);
+  assert.equal(E.patientVitalRanges(asthma).hrMax, 140);
+  assert.equal(detect(asthma).tachycardia, undefined);
+
+  asthma.hr = 141;
+  asthma.rr = 31;
+  assert.match(detect(asthma).tachycardia.brief, /140 次/);
+  assert.match(detect(asthma).tachypnea.brief, /30 次/);
+  asthma.rr = 29;
+  assert.equal(detect(asthma).tachypnea, undefined);
+  assert.equal(detect(asthma).respiratory_failure_pattern, undefined);
+  asthma.hr = 72;
+  asthma.rr = 13;
+  assert.match(detect(asthma).bradycardia.brief, /75 次/);
+  assert.match(detect(asthma).bradypnea.brief, /16 次/);
+
+  grown.hr = 135;
+  grown.rr = 29;
+  assert.match(detect(grown).tachycardia.brief, /130 次/);
+  assert.match(detect(grown).tachypnea.brief, /28 次/);
+  grown.hr = 72;
+  grown.rr = 13;
+  assert.equal(detect(grown).bradycardia, undefined);
+  assert.equal(detect(grown).bradypnea, undefined);
+
+  const pressure = healthy(patient(7, 25, 124));
+  const stroke = pressure.sv;
+  pressure.svr = 10;
+  pressure.sv = stroke * 0.95;
+  assert.equal(E.bp(pressure).sys, 85);
+  assert.equal(detect(pressure).hypotension, undefined);
+  pressure.sv = stroke * 0.87;
+  assert.match(detect(pressure).hypotension.brief, /84 mmHg/);
+  assert.equal(detect(pressure).severe_hypotension, undefined);
+  pressure.sv = stroke * 0.75;
+  assert.equal(detect(pressure).hypotension, undefined);
+  assert.match(detect(pressure).severe_hypotension.brief, /74 mmHg/);
+}
+
+console.log('儿童生长参照、体征、通气与循环体积、老年衰弱和极端体型回归通过');

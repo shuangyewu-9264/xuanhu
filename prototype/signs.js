@@ -7,7 +7,7 @@
  *   SIGNS.markSeen(list) -> 记入已见集合（localStorage('life.signs')）
  *   SIGNS.resetSeen()    -> 清空已见集合（测试/重置用）
  * 分级：
- *   critical：室颤 / 心静止 / SpO₂<80 / 血钾>7 / 收缩压<70，才允许打断；
+ *   critical：室颤 / 心静止 / SpO₂<80 / 血钾>7 / 重度低血压，才允许打断；
  *   其余一律 warning / info，走非阻断提示。
  * 只读 S，不改引擎状态。
  * ========================================================================= */
@@ -110,7 +110,8 @@ const SIGNS = [
     id: 'severe_hypotension', name: '重度低血压', level: 'critical',
     brief: '收缩压低于 70 mmHg，重要脏器灌注不足。',
     causes: '失血、脓毒症、心源性休克、过敏性休克',
-    test: (s, S) => pulsatile(s, S) && s.sys > 0 && s.sys < 70,
+    pediatricBrief: range => `收缩压低于 ${range.systolicMin - 10} mmHg，立即评估灌注。`,
+    test: (s, S, range) => pulsatile(s, S) && s.sys > 0 && s.sys < (range ? range.systolicMin - 10 : 70),
   },
   {
     id: 'arrest_low_perfusion', name: '骤停后灌注不足', level: 'warning',
@@ -238,13 +239,15 @@ const SIGNS = [
     id: 'tachypnea', name: '呼吸过速', level: 'warning',
     brief: '呼吸频率高于 28 次/分，提示代酸、低氧或呼吸做功增加。',
     causes: '代谢性酸中毒、低氧、疼痛、发热、焦虑',
-    test: s => s.rr > 28,
+    pediatricBrief: range => `呼吸频率高于本年龄参考上限 ${range.rrMax} 次/分，需评估呼吸做功及氧合。`,
+    test: (s, S, range) => s.rr > (range?.rrMax ?? 28),
   },
   {
     id: 'bradypnea', name: '呼吸过缓', level: 'warning',
     brief: '呼吸频率低于 8 次/分，通气不足可迅速导致高碳酸血症。',
     causes: '阿片/镇静过量、颅内压升高、呼吸肌疲劳',
-    test: s => s.rr < 8,
+    pediatricBrief: range => `呼吸频率低于本年龄参考下限 ${range.rrMin} 次/分，需评估通气。`,
+    test: (s, S, range) => s.rr < (range?.rrMin ?? 8),
   },
   {
     id: 'apnea', name: '呼吸濒停', level: 'warning',
@@ -256,7 +259,7 @@ const SIGNS = [
     id: 'respiratory_failure_pattern', name: '通气与氧合衰竭', level: 'warning',
     brief: '低氧血症合并呼吸过速，提示呼吸衰竭正在发生。',
     causes: '重症肺炎、肺水肿、肺栓塞、哮喘持续状态',
-    test: s => s.spo2 != null && s.spo2 < 90 && s.rr > 28,
+    test: (s, S, range) => s.spo2 != null && s.spo2 < 90 && s.rr > (range?.rrMax ?? 28),
   },
 
   /* ===== 循环 ===== */
@@ -264,13 +267,15 @@ const SIGNS = [
     id: 'tachycardia', name: '心动过速', level: 'warning',
     brief: '心率高于 130 次/分，需评估容量、感染、疼痛与心律失常。',
     causes: '低血容量、感染、发热、甲亢、心律失常',
-    test: s => s.hr > 130,
+    pediatricBrief: range => `心率高于本年龄参考上限 ${range.hrMax} 次/分，需评估容量、感染、疼痛与心律失常。`,
+    test: (s, S, range) => s.hr > (range?.hrMax ?? 130),
   },
   {
     id: 'bradycardia', name: '心动过缓', level: 'warning',
     brief: '心率低于 50 次/分，需警惕低灌注与传导阻滞。',
     causes: '有机磷中毒、高钾血症、甲减、房室传导阻滞',
-    test: s => s.hr < 50,
+    pediatricBrief: range => `心率低于本年龄参考下限 ${range.hrMin} 次/分，需评估灌注与心律。`,
+    test: (s, S, range) => s.hr < (range?.hrMin ?? 50),
   },
   {
     id: 'severe_bradycardia', name: '重度心动过缓', level: 'warning',
@@ -282,7 +287,12 @@ const SIGNS = [
     id: 'hypotension', name: '低血压', level: 'warning',
     brief: '收缩压低于 90 mmHg，需判断是容量、泵功能还是血管张力问题。',
     causes: '失血、脱水、脓毒症、心源性休克、过敏',
-    test: (s, S) => pulsatile(s, S) && s.sys < 90 && s.sys >= 70,
+    pediatricBrief: range => `收缩压低于本年龄参考下限 ${range.systolicMin} mmHg，需评估灌注。`,
+    test: (s, S, range) => {
+      const systolicMin = range?.systolicMin ?? 90;
+      const severeMin = range ? systolicMin - 10 : 70;
+      return pulsatile(s, S) && s.sys < systolicMin && s.sys >= severeMin;
+    },
   },
   {
     id: 'hypertensive_crisis', name: '高血压急症', level: 'warning',
@@ -430,15 +440,17 @@ const SIGNS = [
 function detect(S) {
   if (!S || typeof S !== 'object') return [];
   const s = snapshot(S);
+  const pediatricRange = S.bodyPhysiology?.pediatric ? root.LIFE?.patientVitalRanges?.(S) : null;
   const out = [];
   for (let i = 0; i < SIGNS.length; i++) {
     const d = SIGNS[i];
     let hit = false;
-    try { hit = !!d.test(s, S); } catch (e) { hit = false; }
+    try { hit = !!d.test(s, S, pediatricRange); } catch (e) { hit = false; }
     if (!hit) continue;
     out.push({
       id: d.id, name: d.name, level: d.level,
-      brief: d.brief, causes: d.causes, _order: i,
+      brief: pediatricRange && d.pediatricBrief ? d.pediatricBrief(pediatricRange) : d.brief,
+      causes: d.causes, _order: i,
     });
   }
   out.sort((a, b) => (LEVEL_RANK[a.level] - LEVEL_RANK[b.level]) || (a._order - b._order));

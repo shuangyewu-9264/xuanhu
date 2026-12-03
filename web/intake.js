@@ -411,7 +411,8 @@ function init(S, fixedDifficulty = 1) {
   const lead = criticalId || plan.ids[0];
   const expectedChiefSource = chiefSources[lead];
   const contacts = {
-    family: plan.facts.some(f => f.source === 'family') || expectedChiefSource === 'family' || seededContact(S, 'family') < 45,
+    family: (S.cas?.pediatricAdmission === true && S.patient?.age < 18) ||
+      plan.facts.some(f => f.source === 'family') || expectedChiefSource === 'family' || seededContact(S, 'family') < 45,
     witness: plan.facts.some(f => f.source === 'witness'),
     ems: !admissionCanSpeak || plan.facts.some(f => f.source === 'ems' && !f.optional) ||
       expectedChiefSource === 'ems' || seededContact(S, 'ems') < 40,

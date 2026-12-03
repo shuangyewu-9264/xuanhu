@@ -26,10 +26,12 @@ async function main() {
         const minutes = route.infusionMinutesPerUnit == null ? route.infusionMinutes :
           route.infusionMinutesPerUnit * route.d;
         return [{ id: item.id, name: item.n, route: route.r, routeIndex, routeCount: routes.length,
-          pump, minutes, defaultRate: route.d, unit: route.unit || item.unit }];
+           pump, minutes, defaultRate: route.d, unit: route.unit || item.unit,
+           pediatricDextrose: item.id === 'dextrose10' && route.pediatricOnly === true }];
       })));
     assert.ok(orders.some(order => order.pump) && orders.some(order => order.minutes > 0),
       '药库需同时覆盖定时输注与持续泵药');
+     assert.equal(orders.filter(order => order.pediatricDextrose).length, 1);
 
     const failures = [];
     for (const order of orders) {
@@ -47,17 +49,20 @@ async function main() {
         const panel = select('#infusionPanel');
         const list = select('#infusionList');
         const detail = '#detail.on[data-view="infusions"]';
-        const { id, name, route, routeIndex, routeCount, pump, minutes, defaultRate, unit } = order;
+         const { id, name, route, routeIndex, routeCount, pump, minutes, defaultRate, unit, pediatricDextrose } = order;
         const itemId = CSS.escape(id);
         const previousToast = select('#toast.on')?.textContent;
 
         try {
           expect(pump || minutes > 0, '药库途径缺少输注时长');
-          game.startCase({
+           const admission = pediatricDextrose ? window.CASEGEN.generate(7, 19) : {
             ...game.E.CASES.exploration,
             prehospitalAccess: { type: 'cvc', side: 'right' },
-          }, true);
+           };
+           game.startCase(admission, true, admission.diff);
           click('#admissionIntro');
+           expect(pediatricDextrose ? game.S.cas.pediatricAdmission && game.S.patient.age === 6 && game.S.glu < 3
+             : game.S.patient.age >= 18, '未使用此输注途径适用的年龄和病情');
           expect(panel.hidden && !list.children.length, '新床位已有床旁输注');
 
           click('#btnDrug');

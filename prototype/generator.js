@@ -13,7 +13,7 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 16;
+const VERSION = 17;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const SPECIALIST_CASES_VERSION = 9;
@@ -23,6 +23,7 @@ const GASTRIC_INGESTION_VERSION = 13;
 const AMNIOTIC_FLUID_EMBOLISM_VERSION = 14;
 const VARICEAL_BLEEDING_VERSION = 15;
 const VARICEAL_COMPANIONS_VERSION = 16;
+const PEDIATRIC_ADMISSIONS_VERSION = 17;
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
@@ -64,6 +65,34 @@ function makeBody(sex, age, rnd) {
   const bmi = 19.5 + rnd() * 9;                 // 19.5–28.5
   const weight = Math.round(bmi * (height / 100) * (height / 100));
   return { height, weight };
+}
+
+function bodyWeight(height, bmi) {
+  return Math.round(bmi * (height / 100) ** 2);
+}
+
+function admissionBmi(age, sex, rnd) {
+  const roll = rnd();
+  const variation = rnd();
+  const reference = traitsApi.childGrowthReference(age, sex);
+  if (reference) {
+    const { bmiMedian, bmiSevereThinness, bmiThinness, bmiOverweight, bmiObesity } = reference;
+    if (roll < 0.04) return bmiSevereThinness - 0.5 - variation;
+    if (roll < 0.13) return bmiObesity + 1 + 3 * variation;
+    return variation < 0.5 ? bmiMedian - (bmiMedian - bmiThinness) * (1 - 2 * variation)
+      : bmiMedian + (bmiOverweight - bmiMedian) * (2 * variation - 1);
+  }
+  if (roll < 0.04) return 14.2 + 1.3 * variation;
+  if (roll < 0.13) return 31 + 7 * variation;
+  return null;
+}
+
+function pediatricPatient(rnd) {
+  const sex = rnd() < 0.5 ? '男' : '女';
+  const age = 6 + Math.floor(rnd() * 13);
+  const height = Math.round(traitsApi.childGrowthReference(age, sex).height + (rnd() - 0.5) * 14);
+  const weight = bodyWeight(height, admissionBmi(age, sex, rnd));
+  return { name: makeName(sex, rnd), sex, age, height, weight };
 }
 
 function strongestDrugEffect(S, E, ids) {
@@ -143,9 +172,12 @@ const CASE_MEASURES = {
     return { label: '凝血功能', value: Number(rounded) === min ? `略低于 ${rounded}` : rounded, target: `≥${min.toFixed(2)}` };
   },
   vol(S, min, primary) {
+    const scale = S.bodyPhysiology?.volume ?? 1;
+    min *= scale;
     if (!(S.vol < min)) return;
     const rounded = S.vol.toFixed(2);
-    const touchesGoal = S.vol < Number(rounded) && primary.some(m => m.measures?.vol === Number(rounded));
+    const touchesGoal = S.vol < Number(rounded) && primary.some(m =>
+      m.measures?.vol != null && (m.measures.vol * scale).toFixed(2) === rounded);
     const value = touchesGoal ? `略低于 ${rounded} L` : `${rounded} L`;
     return { label: '有效循环血量', value, target: `≥${min.toFixed(2)} L` };
   },
@@ -1127,13 +1159,14 @@ const MODULES = [
     check(S, issue = dischargeReason) {
       const reasons = [];
       if (!S.urineDrained) reasons.push(issue('急性尿潴留未解除，需导尿减压'));
-      if (S.vol > 5.7) reasons.push('容量负荷过重');
+      if (S.vol > 5.7 * (S.bodyPhysiology?.volume ?? 1)) reasons.push('容量负荷过重');
       return reasons;
     },
     hint:'急性尿潴留先导尿——膀胱减压后肾后性肾损伤才有机会恢复；高钾要同时处理。',
     advance(S, dtMin){
       if (!S.urineDrained) {
-        S.vol = Math.min(6.6, (S.vol || 5.35) + 0.0040 * dtMin);   // 排尿不出 → 容量负荷
+        const volumeScale = S.bodyPhysiology?.volume ?? 1;
+        S.vol = Math.min(6.6 * volumeScale, (S.vol || 5.35 * volumeScale) + 0.0040 * volumeScale * dtMin);
         S.k = Math.min(8.6, (S.k || 5.9) + 0.0090 * dtMin);        // 排钾减少（不导尿会走到高钾）
       }
     },
@@ -1663,6 +1696,17 @@ function generateVersion(difficulty, seed, version, only) {
   return generateCase(difficulty, seed, only, version);
 }
 
+const pediatricCaseIds = new Set(['asthma', 'hypogly', 'seizure']);
+
+function pediatricPresentation(module, age) {
+  if (module.id === 'asthma') {
+    const goal = age < 18 ? ['血氧 ≥94%', '呼吸频率恢复至适龄范围', '哮鸣音明显缓解'] : module.goal;
+    return { ...module, name: '急性哮喘', goal };
+  }
+  if (module.id === 'hypogly') return { ...module, comorbidities: ['1 型糖尿病'] };
+  return module;
+}
+
 function generateCase(difficulty, seed, only, genVersion) {
   const legacy = genVersion === 1;
   const unified = genVersion >= 3;
@@ -1686,6 +1730,13 @@ function generateCase(difficulty, seed, only, genVersion) {
   const specialistDraw = mulberry32(actualSeed ^ 0x4ca2f019);
   const specialistRoll = !only?.length && genVersion >= SPECIALIST_CASES_VERSION && intakeDifficulty >= maxDifficulty
     ? specialistDraw() : 1;
+  const varicealRoll = genVersion >= VARICEAL_BLEEDING_VERSION && intakeDifficulty >= varicealBleeding.minDifficulty &&
+    mulberry32(actualSeed ^ 0xe3a3546b)() < 0.03;
+  const pediatricDraw = mulberry32(actualSeed ^ 0x2819f692);
+  // Draw the child's identity ahead of disease selection, while reserving existing specialist admissions.
+  const childCandidate = genVersion >= PEDIATRIC_ADMISSIONS_VERSION && intakeDifficulty === 7 && !only?.length &&
+    specialistRoll >= 0.115 && !varicealRoll && pediatricDraw() < 0.15 ? pediatricPatient(pediatricDraw) : null;
+  let child = null;
   let primary;
   if (only?.length) {
     if (genVersion >= SPECIALIST_CASES_VERSION && intakeDifficulty < maxDifficulty &&
@@ -1706,8 +1757,7 @@ function generateCase(difficulty, seed, only, genVersion) {
     primary = pickWeighted(specialistDraw, specialistCases, 1, genVersion);
   } else if (afeEligible && specialistRoll < 0.115) {
     primary = [amnioticFluidEmbolism];
-  } else if (genVersion >= VARICEAL_BLEEDING_VERSION && intakeDifficulty >= varicealBleeding.minDifficulty &&
-      mulberry32(actualSeed ^ 0xe3a3546b)() < 0.03) {
+  } else if (varicealRoll) {
     primary = [varicealBleeding];
   } else {
     const pool = eligible.filter(m => m !== amnioticFluidEmbolism && m !== varicealBleeding && !specialistCases.includes(m)
@@ -1717,6 +1767,13 @@ function generateCase(difficulty, seed, only, genVersion) {
     if (primary.some(m => minimumDifficulty(m, genVersion) > intakeDifficulty)) {
       const allowed = pool.filter(m => minimumDifficulty(m, genVersion) <= intakeDifficulty);
       primary = pickWeighted(rnd, allowed, nMods, genVersion, redraw);
+    }
+    if (childCandidate && primary.every(m => minimumDifficulty(m, genVersion) < maxDifficulty)) {
+      child = childCandidate;
+      const candidates = eligible.filter(m => pediatricCaseIds.has(m.id) &&
+        fitsDemographics(m, { sexReq: child.sex, ageLo: child.age, ageHi: child.age }));
+      const selected = candidates[weightedIndex(pediatricDraw, candidates, genVersion, [])];
+      primary = [pediatricPresentation(selected, child.age)];
     }
   }
   const varicealFusion = varicealCompanionsEnabled && primary[0] === varicealBleeding;
@@ -1805,11 +1862,13 @@ function generateCase(difficulty, seed, only, genVersion) {
   if (opioidTox) init.opioidTox = true;
 
   /* 个体差异 */
-  const sex = sexReq || (rnd() < 0.5 ? '男' : '女');
-  const age = ageLo + Math.floor(rnd() * Math.max(1, ageHi - ageLo + 1));
-  const body = makeBody(sex, age, rnd);
-  const weight = body.weight;
-  const patient = { name: makeName(sex, rnd), sex, age, height: body.height, weight };
+  const sex = child?.sex ?? (sexReq || (rnd() < 0.5 ? '男' : '女'));
+  const age = child?.age ?? (ageLo + Math.floor(rnd() * Math.max(1, ageHi - ageLo + 1)));
+  const body = child || makeBody(sex, age, rnd);
+  const bmi = !child && !only?.length && !varicealAdmission && genVersion >= PEDIATRIC_ADMISSIONS_VERSION
+    ? admissionBmi(age, sex, mulberry32(actualSeed ^ 0xce29045f)) : null;
+  const weight = bmi == null ? body.weight : bodyWeight(body.height, bmi);
+  const patient = child || { name: makeName(sex, rnd), sex, age, height: body.height, weight };
   /* 性别与年龄的基础生理差异（模块的 init 可覆盖） */
   if (sex === '女') {
     /* 只对"本来就正常"的血红蛋白做性别校正；病理性的低 Hb（失血/贫血）不再额外扣 */
@@ -1829,7 +1888,7 @@ function generateCase(difficulty, seed, only, genVersion) {
 
   /* 难度=5 时加基础病 */
   const additionalHistory = [];
-  if (!only && !postpartumAdmission && !varicealAdmission && diff >= 2 && (diff >= 3 || rnd() < 0.5)) {
+  if (!only && !child && !postpartumAdmission && !varicealAdmission && diff >= 2 && (diff >= 3 || rnd() < 0.5)) {
     const comorb = pick(rnd, ['ckd','copd','anemia'], 1)[0];
     if (comorb === 'ckd') {
       init.cr = clamp(init.cr * 1.5, 120, 700);
@@ -1853,13 +1912,17 @@ function generateCase(difficulty, seed, only, genVersion) {
 
   const comorbidities = Array.from(new Set(primary.flatMap(m => m.comorbidities || [])));
   const traits = [];
-  if (traitsApi) {
+  if (traitsApi && !child) {
     const pool = genVersion < 4 ? traitsApi.TRAITS.slice()
       : traitsApi.forPatient(traitsApi.TRAITS, patient, comorbidities);
     const nT = only || postpartumAdmission || varicealAdmission ? 0
       : diff <= 1 ? 0 : (diff === 2 ? (rnd() < 0.7 ? 1 : 0) : (diff === 3 ? (rnd() < 0.5 ? 1 : 2) : 2));
     for (let i = 0; i < nT && pool.length; i++) {
       traits.push(pool.splice(Math.floor(rnd() * pool.length), 1)[0]);
+    }
+    if (genVersion >= PEDIATRIC_ADMISSIONS_VERSION && !only?.length && !postpartumAdmission && !varicealAdmission &&
+        mulberry32(actualSeed ^ 0x456ca3c9)() < traitsApi.frailtyChance(age)) {
+      traits.splice(1, 1, traitsApi.byId('elderly_frailty'));
     }
   }
   const diabetesType = genVersion >= 4
@@ -1892,7 +1955,8 @@ function generateCase(difficulty, seed, only, genVersion) {
   const admission = makeAdmission(primary, patient, additionalHistory, diabetesType, gastricIngestions);
   // 交接记录和实际带入的留置针共用同一来源，既有会诊码仍按原版本生成。
   const transport = genVersion >= 7 && primary.find(m =>
-    postpartumAdmission || varicealAdmission || ['fibrinogenBleed', 'fallTrauma', 'aorticDissection'].includes(m.id));
+    postpartumAdmission || varicealAdmission || (child && ['hypogly', 'seizure'].includes(m.id)) ||
+    ['fibrinogenBleed', 'fallTrauma', 'aorticDissection'].includes(m.id));
   const difficultForearm = genVersion >= 7 && cases.includes('burn');
   const prehospitalAccess = transport ? { type: 'piv', side: difficultForearm || (actualSeed & 1) ? 'left' : 'right' } : null;
   if (difficultForearm) {
@@ -1946,6 +2010,7 @@ function generateCase(difficulty, seed, only, genVersion) {
 
   return {
     id: 'gen', name: names, tags, diff: intakeDifficulty, genVersion,
+    ...(child ? { pediatricAdmission: true } : {}),
     age, sex, weight, patient, bloodType: ['A','B','O','AB'][Math.floor(rnd()*4)],
     complaint,
     /* 主诉 = 主要症状 + 持续时间；并发病史只进现病史 */

@@ -27,6 +27,7 @@ const VARICEAL_BLEEDING = root.VARICEAL_BLEEDING || (typeof module !== 'undefine
 const isArrest = CARDIAC_EMERGENCIES?.isArrest ?? (S => S.rhythm !== 'sinus');
 const hasPulse = S => !isArrest(S);
 const VASCULAR = root.VascularAccess || (typeof module !== 'undefined' && module.exports ? require('./vascular-access.js') : null);
+const PATIENT_TRAITS = root.TRAITS || (typeof module !== 'undefined' && module.exports ? require('./traits.js') : null);
 const { EXAMS, EXAM_GROUPS, TESTS, TEST_GROUPS } = DIAGNOSTICS;
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const lerp  = (a, b, k) => a + (b - a) * k;
@@ -49,13 +50,14 @@ function ventilatorSettings(S, changes = {}) {
   const flow = clamp(changes.flow ?? S.ventFlow ?? VENT_DEFAULT_FLOW, VENT_MIN_FLOW, VENT_MAX_FLOW);
   const rate = clamp(Math.round(changes.rate ?? S.ventRate ?? VENT_DEFAULT_RATE), VENT_MIN_RATE, VENT_MAX_RATE);
   const fio2 = clamp(changes.fio2 ?? S.ventFio2 ?? VENT_DEFAULT_FIO2, ROOM_AIR_OXYGEN, 1);
-  const deliveryTime = active ? Math.min(VENT_MAX_INSPIRATORY_TIME, VENT_TIDAL_VOLUME * 60 / (flow * 1000)) : null;
-  const deliveredTidalVolume = active ? Math.min(VENT_TIDAL_VOLUME, flow * 1000 * deliveryTime / 60) : null;
+  const targetTidalVolume = Math.round(VENT_TIDAL_VOLUME * (S.bodyPhysiology?.tidal ?? 1));
+  const deliveryTime = active ? Math.min(VENT_MAX_INSPIRATORY_TIME, targetTidalVolume * 60 / (flow * 1000)) : null;
+  const deliveredTidalVolume = active ? Math.min(targetTidalVolume, flow * 1000 * deliveryTime / 60) : null;
   return {
     active, flow, minFlow: VENT_MIN_FLOW, maxFlow: VENT_MAX_FLOW,
     rate, minRate: VENT_MIN_RATE, maxRate: VENT_MAX_RATE,
     fio2, minFio2: ROOM_AIR_OXYGEN, maxFio2: 1,
-    targetTidalVolume: VENT_TIDAL_VOLUME, deliveredTidalVolume, deliveryTime,
+    targetTidalVolume, deliveredTidalVolume, deliveryTime,
     expiratoryTime: active ? 60 / rate - deliveryTime : null,
   };
 }
@@ -93,8 +95,10 @@ function setVentilatorFlow(S, flow) {
 }
 
 function restoreVentilator(S, saved) {
-  S.ventFlow = Number.isFinite(saved.ventFlow) ? saved.ventFlow : VENT_DEFAULT_FLOW;
-  S.ventRate = Number.isFinite(saved.ventRate) ? saved.ventRate : VENT_DEFAULT_RATE;
+  const child = S.bodyPhysiology?.pediatric ? S.bodyPhysiology : null;
+  S.ventFlow = Number.isFinite(saved.ventFlow) ? saved.ventFlow
+    : Math.max(VENT_MIN_FLOW, Math.round(VENT_DEFAULT_FLOW * (child?.tidal ?? 1)));
+  S.ventRate = Number.isFinite(saved.ventRate) ? saved.ventRate : (child ? child.rrRest + 4 : VENT_DEFAULT_RATE);
   S.ventFio2 = Number.isFinite(saved.ventFio2) ? saved.ventFio2
     : S.vent && Number.isFinite(saved.fio2) ? saved.fio2 : null;
   const settings = ventilatorSettings(S);
@@ -420,8 +424,14 @@ const DEFIB_ENERGIES = Object.freeze([120, 150, 200]);
 const DEFAULT_DEFIB_ENERGY = 200;
 const DEFIB_CHARGE_SECONDS = Object.freeze({ 120: 5, 150: 7, 200: 10 });
 
+function defibEnergies(patient) {
+  if (!(patient?.age >= 6 && patient.age < 18 && patient.weight > 0)) return DEFIB_ENERGIES;
+  // 首次与后续电击各给一个预设，本机上限 200 J。充电时间用模拟秒。
+  return [...new Set([2, 4].map(perKg => Math.min(200, Math.round(perKg * patient.weight))))];
+}
+
 function defibChargeSeconds(joules) {
-  return DEFIB_CHARGE_SECONDS[joules];
+  return DEFIB_CHARGE_SECONDS[joules] ?? Math.max(1, Math.ceil(joules <= 120 ? joules / 24 : 5 + (joules - 120) / 16));
 }
 
 function defibChargeStart(S) {
@@ -438,7 +448,7 @@ function defibChargeRemaining(S) {
 }
 
 function setDefibEnergy(S, joules) {
-  if (!DEFIB_ENERGIES.includes(joules)) return false;
+  if (!defibEnergies(S.patient).includes(joules)) return false;
   if (S.defibEnergy !== joules && Number.isFinite(defibChargeStart(S))) {
     const charged = defibChargeSeconds(S.defibEnergy ?? DEFAULT_DEFIB_ENERGY) - defibChargeRemaining(S);
     S.defibChargeStartedAt = S.t - Math.min(charged, defibChargeSeconds(joules));
@@ -927,7 +937,7 @@ const ACTIONS = {
 
   defib: {
     name: '电除颤', cost: 0,
-    desc: '用于室颤或无脉性室速。120、150、200 J 分别需充电 5、7、10 个模拟秒，充满后确认放电。',
+    desc: '用于室颤或无脉性室速。按本床预设能量充电，充满后确认放电。',
     apply: (S) => {
       if (!S.running) { S.log.push(['操作', '当前病例已结束', 'warn']); return; }
       const manualOverride = allowsRiskyActions(S);
@@ -957,11 +967,14 @@ const ACTIONS = {
         const earlyAdvantage = S.rhythm === 'pulseless_vt' ? 0.74 : 0.39;
         const fullEnergyChance = clamp(0.22 + earlyAdvantage * early + drugBonus
           - 0.20 * ischemicPerfusionStress(S) - 0.38 * arrestMyocardialInjury(S) - 0.12 * metabolicStress, 0.06, 0.97);
-        const energyFactor = 0.68 + 0.32 * (joules - 120) / 80;
+        const settings = defibEnergies(S.patient);
+        const energyFactor = settings === DEFIB_ENERGIES ? 0.68 + 0.32 * (joules - 120) / 80
+          : 0.68 + 0.32 * Math.min(1, joules / settings.at(-1));
         if (Math.random() < fullEnergyChance * energyFactor) {
           finishDefibrillation(S);
         } else {
           S.log.push(['操作', `电除颤 ${joules} J → 未成功，${arrestSupportPrompt(S)}`, 'warn']);
+          if (settings !== DEFIB_ENERGIES) setDefibEnergy(S, settings.at(-1));
         }
       } else if (manualOverride) {
         if (isArrest(S)) {
@@ -1123,6 +1136,50 @@ function makeMod() { return { hr: 0, svr: 0, sv: 0, rr: 0, spo2: 0, temp: 0, gcs
 function makeShunt() { return { airway: 0, clot: 0, edema: 0, op: 0, ptx: 0, other: 0 }; }
 
 /* ---------------- 引擎主体 ---------------- */
+// RCH 儿科观察参考的年龄段。基础目标取区间内的模拟值。
+const PEDIATRIC_VITALS = [
+  { age: 6, hrMin: 75, hrMax: 140, rrMin: 16, rrMax: 30, hrRest: 94, rrRest: 17 },
+  { age: 8, hrMin: 70, hrMax: 130, rrMin: 16, rrMax: 30, hrRest: 90, rrRest: 16 },
+  { age: 10, hrMin: 60, hrMax: 130, rrMin: 15, rrMax: 25, hrRest: 86, rrRest: 15 },
+  { age: 12, hrMin: 65, hrMax: 120, rrMin: 15, rrMax: 25, hrRest: 82, rrRest: 14 },
+  { age: 14, hrMin: 60, hrMax: 115, rrMin: 14, rrMax: 25, hrRest: 80, rrRest: 13 },
+  { age: 16, hrMin: 60, hrMax: 115, rrMin: 14, rrMax: 25, hrRest: 78, rrRest: 13 },
+];
+
+function patientBodyPhysiology(patient, cas, hasMeasuredBody = true) {
+  const { age, sex, height, weight } = patient;
+  const bmi = weight / (height / 100) ** 2;
+  if (age >= 6 && age < 18) {
+    const vital = PEDIATRIC_VITALS[Math.min(PEDIATRIC_VITALS.length - 1, Math.floor((age - 6) / 2))];
+    const growth = PATIENT_TRAITS?.childGrowthReference(age, sex);
+    const referenceWeight = (growth?.bmiMedian ?? 18) * (height / 100) ** 2;
+    // 超出健康体重的部分不等比例增加循环容量；潮气量随身高参照体重。
+    const circulatingWeight = Math.min(weight, referenceWeight) + Math.max(0, weight - referenceWeight) * 0.55;
+    const volume = clamp(circulatingWeight * lerp(0.077, 0.070, (age - 6) / 11) / 4.55, 0.22, 1.35);
+    const flow = clamp(Math.sqrt(height * circulatingWeight / 3600) / 1.83, 0.28, 1.25);
+    const tidal = clamp(referenceWeight / 70, 0.20, 1.15);
+    const systolicMin = age <= 10 ? 70 + 2 * Math.floor(age) : 90;
+    const mapMin = Math.round(systolicMin * 65 / 90);
+    return { pediatric: true, volume, flow, stroke: flow * 78 / vital.hrRest, tidal,
+      pressure: lerp(0.88, 1, (age - 6) / 11), ventilation: tidal * (vital.rrRest + 4) / 16,
+      urine: circulatingWeight * lerp(1.55, 1.10, (age - 6) / 11) / 70,
+      creatinine: clamp(0.45 + 0.55 * flow, 0.55, 1),
+      ...vital, systolicMin, mapMin };
+  }
+  // 旧生成器病例继续沿用原始成人容量标尺。
+  if ((cas.genVersion > 0 && cas.genVersion < 17) || !hasMeasuredBody) return null;
+  if (!Number.isFinite(bmi) || (bmi >= 18.5 && bmi <= 25)) return null;
+  // 成年消瘦者绝对循环量较少；肥胖者的血量随体重增加，但每公斤血量下降。
+  const volume = bmi < 18.5 ? Math.sqrt(bmi / 18.5) : Math.sqrt(bmi / 25);
+  return { volume: clamp(volume, 0.75, 1.5), flow: clamp(volume, 0.75, 1.5), stroke: clamp(volume, 0.75, 1.5) };
+}
+
+function patientVitalRanges(S) {
+  const pediatric = S.bodyPhysiology?.pediatric ? S.bodyPhysiology : null;
+  return pediatric || { systolicMin: CIRCULATION_MIN_SYSTOLIC, mapMin: CIRCULATION_MIN_MAP,
+    hrMin: S.cas?.minDischargeHR ?? 50, hrMax: 119, rrMin: 8, rrMax: 30 };
+}
+
 function syncPatientFields(S) {
   const { sex, age, weight, height } = S.patient;
   Object.assign(S, { sex, age, weight, height });
@@ -1130,9 +1187,13 @@ function syncPatientFields(S) {
 
 function restorePatient(S, saved = S) {
   syncPatientFields(S);
+  // 恢复量纲，已保存的容量和红细胞质量直接续用。
+  S.bodyPhysiology = saved.bodyPhysiology ? patientBodyPhysiology(S.patient, S.cas ?? {}) : null;
   const varicealAdmission = S.cas?.init?.varicealBleed;
   if (varicealAdmission) S.varicealBleed = { ...varicealAdmission, ...saved.varicealBleed, subtype: varicealAdmission.subtype };
-  S.defibEnergy = DEFIB_ENERGIES.includes(saved.defibEnergy) ? saved.defibEnergy : DEFAULT_DEFIB_ENERGY;
+  const energyOptions = defibEnergies(S.patient);
+  S.defibEnergy = energyOptions.includes(saved.defibEnergy) ? saved.defibEnergy
+    : energyOptions === DEFIB_ENERGIES ? DEFAULT_DEFIB_ENERGY : energyOptions[0];
   S.defibChargeStartedAt = Number.isFinite(saved.defibChargeStartedAt) ? Math.min(S.t, saved.defibChargeStartedAt) : null;
   // 旧版的 score 未参与结算。已生效的带教扣分及骤停计数仍由各自字段保存。
   delete S.score;
@@ -1210,9 +1271,12 @@ function create(caseId, identity = IDENTITY) {
   const pt0 = { sex: C.sex, age: C.age, weight: C.weight, height: C.height, ...C.patient, ...identity };
   const sex0 = C.sexReq || pt0.sex || (frand() < 0.5 ? '男' : '女');
   const age0 = pt0.age ?? 20 + Math.floor(frand()*60);
-  const wt0 = pt0.weight ?? (sex0 === '男' ? 62 : 55) + Math.round(frand()*28);
-  const ht0 = pt0.height ?? Math.round((sex0 === '男' ? 172 : 160) + (frand()-0.5)*12);
+  const growth = age0 < 18 ? PATIENT_TRAITS?.childGrowthReference(age0, sex0) : null;
+  const wt0 = pt0.weight ?? (growth ? Math.round(growth.bmiMedian * ((pt0.height ?? growth.height) / 100) ** 2)
+    : (sex0 === '男' ? 62 : 55) + Math.round(frand()*28));
+  const ht0 = pt0.height ?? Math.round(growth?.height ?? ((sex0 === '男' ? 172 : 160) + (frand()-0.5)*12));
   const patient = { name: pt0.name || C.patientName || randName(sex0), sex: sex0, age: age0, weight: wt0, height: ht0 };
+  const initialEnergies = defibEnergies(patient);
 
   const S = {
     t: 0, speed: 1, running: true, patient,
@@ -1221,7 +1285,8 @@ function create(caseId, identity = IDENTITY) {
     pk: [], pumps: {}, benzoPkVersion: 1, mod: makeMod(), modBase: makeMod(),
     log: [], tests: {}, labSnap: {}, labPrevious: {}, lungExam: { latest: null, previous: null }, xrayReports: [],
     diagnosticReports: [],
-    death: null, discharged: false, dischargeOutcome: null, defibEnergy: DEFAULT_DEFIB_ENERGY,
+    death: null, discharged: false, dischargeOutcome: null,
+    defibEnergy: initialEnergies === DEFIB_ENERGIES ? DEFAULT_DEFIB_ENERGY : initialEnergies[0],
     criticalCondition: null, criticalCourses: {}, arrestStartedAt: null, arrestMechanism: null, arrestUnderlyingCause: null,
     arrestLowPerfusionSeconds: 0, arrestStablePerfusionSeconds: 0, arrestPerfusionRelapsedAt: null,
     arrestMyocardialBurden: 0, arrestMyocardialRecoveryMinutes: 0,
@@ -1263,6 +1328,21 @@ function create(caseId, identity = IDENTITY) {
   };
   /* 合并病例定义（后写覆盖前写） */
   Object.assign(S, C.init || {});
+  S.bodyPhysiology = patientBodyPhysiology(patient, C, pt0.weight > 0 && pt0.height > 0);
+  const body = S.bodyPhysiology;
+  if (body) {
+    for (const key of ['vol', 'interstitium', 'freeWater', 'ecfVd']) S[key] *= body.volume;
+    if (Number.isFinite(S.sv)) S.sv *= body.stroke;
+    if (Number.isFinite(S.co)) S.co *= body.flow;
+    if (body.pediatric) {
+      S.hr += body.hrRest - 78;
+      S.rr += body.rrRest - 12;
+      S.vt *= body.tidal;
+      S.uo *= body.urine;
+      S.cr *= body.creatinine;
+      S.crProd *= body.creatinine;
+    }
+  }
   S.hco3 += chronicRespiratoryBicarbonate(S);
   S.advancedCare = {};
   restoreVentilator(S, C.init ?? {});
@@ -1353,11 +1433,12 @@ function create(caseId, identity = IDENTITY) {
 /* ---------- 通用效应：把物质效应落到状态变量上 ---------- */
 function applyDelta(S, key, d) {
   if (!d) return;
+  const volumeScale = S.bodyPhysiology?.volume ?? 1;
   switch (key) {
     case 'k':    S.k    = clamp(S.k + d, 1.2, 9.8); break;
     case 'na':
       /* 钠以"质量"存储：给 Na 量 → naMass，浓度由 naMass/(ecfVd+freeWater) 决定 */
-      S.naMass = clamp((S.naMass || 0) + d * (S.ecfVd + (S.freeWater || 0)), 600, 3200);
+      S.naMass = clamp((S.naMass || 0) + d * (S.ecfVd + (S.freeWater || 0)), 600 * volumeScale, 3200 * volumeScale);
       break;
     case 'cl':   S.cl   = clamp(S.cl + d, 85, 125); break;
     case 'ca':   S.ca   = clamp(S.ca + d, 0.5, 2.2); break;
@@ -1372,28 +1453,28 @@ function applyDelta(S, key, d) {
       /* 晶体液分布：只有 30% 留在血管内，70% 进组织间液（替代原来 vol 全额进血管）
          钠按"当前血钠浓度"同步带进/带出 —— 等渗液体不改变血钠；
          真正的自由水负荷由 freeWater 状态量表达（SIADH 模块走那条路）。 */
-      const naNow = (S.naMass || 140 * (S.ecfVd || 12)) / Math.max(6, (S.ecfVd || 12) + (S.freeWater || 0));
+      const naNow = (S.naMass || 140 * (S.ecfVd || 12)) / Math.max(6 * volumeScale, (S.ecfVd || 12) + (S.freeWater || 0));
       const dWater = d * 0.85;
       if (d > 0) {
-        S.vol = clamp(S.vol + d * 0.30, 1.5, 7.8);
-        S.interstitium = clamp(S.interstitium + d * 0.70, 8.5, 24);
+        S.vol = clamp(S.vol + d * 0.30, 1.5 * volumeScale, 7.8 * volumeScale);
+        S.interstitium = clamp(S.interstitium + d * 0.70, 8.5 * volumeScale, 24 * volumeScale);
       } else {
-        S.vol = clamp(S.vol + d * 0.60, 1.5, 7.8);
-        S.interstitium = clamp(S.interstitium + d * 0.40, 8.5, 24);
+        S.vol = clamp(S.vol + d * 0.60, 1.5 * volumeScale, 7.8 * volumeScale);
+        S.interstitium = clamp(S.interstitium + d * 0.40, 8.5 * volumeScale, 24 * volumeScale);
       }
       /* 水与钠成对进入 ECF：给药当刻血钠不变；之后的自由水清除会让血钠轻度上升（符合"补液后利尿"） */
-      S.freeWater = clamp((S.freeWater || 0) + dWater, -3, 14);
+      S.freeWater = clamp((S.freeWater || 0) + dWater, -3 * volumeScale, 14 * volumeScale);
       const fluidSodium = key === 'halfSaline' ? 77 : naNow;
-      S.naMass = clamp((S.naMass || 0) + fluidSodium * dWater, 600, 3200);
+      S.naMass = clamp((S.naMass || 0) + fluidSodium * dWater, 600 * volumeScale, 3200 * volumeScale);
       break;
     }
     case 'hb':
       /* 血红蛋白是导出量：改的是红细胞质量（替代原来直接写 S.hb） */
-      S.rbcMass = Math.max(20, (S.rbcMass || 0) + d * S.vol);
+      S.rbcMass = Math.max(20 * volumeScale, (S.rbcMass || 0) + d * S.vol);
       break;
     case 'freeWater':
       /* 口服水中的自由水部分进入稀释容积，不增加钠总量。 */
-      S.freeWater = clamp((S.freeWater || 0) + d, -3, 14);
+      S.freeWater = clamp((S.freeWater || 0) + d, -3 * volumeScale, 14 * volumeScale);
       break;
     case 'uo':
       /* 尿量效应落成"利尿状态"（替代原来加到一个每拍被重算覆盖的 uo 上） */
@@ -1444,12 +1525,13 @@ function chronicRespiratoryBicarbonate(S) {
 
 /* 肺毛细血管楔压：容量负荷 + 左心功能 + 神经体液血管收缩 */
 function computePcwp(S) {
+  const volumeScale = S.bodyPhysiology?.volume ?? 1;
   const contract = (S.contractility == null ? 0.92 : S.contractility) * (1 - 0.62 * (S.stemi || 0));
   return clamp(8
-    + 5 * Math.max(0, S.vol - 4.6)
+    + 5 * Math.max(0, S.vol / volumeScale - 4.6)
     + (1 - contract) * 18
     + (S.svrDrive || 0) * 0.55
-    + Math.max(0, (S.interstitium || 11) - 11.5) * 1.5, 4, 42);
+    + Math.max(0, (S.interstitium / volumeScale || 11) - 11.5) * 1.5, 4, 42);
 }
 
 /* 模拟器在撤氧后拟合到室内空气；额外观察 5 分钟覆盖体征滞后。 */
@@ -2140,6 +2222,10 @@ function dosingWeight(patient) {
   return Number.isFinite(patient?.weight) && patient.weight > 0 ? patient.weight : REFERENCE_DOSING_WEIGHT;
 }
 
+function routeDosingWeight(patient, route) {
+  return Math.min(dosingWeight(patient), route?.maxDosingWeight ?? Infinity);
+}
+
 function drugPrice(sub, dose, patient) {
   // The first route defines the catalog price (one dose, or one hour for pump-only drugs).
   const referenceDose = sub?.dose ?? sub?.defaultDose;
@@ -2147,7 +2233,7 @@ function drugPrice(sub, dose, patient) {
   if (!(Number.isFinite(sub?.cost) && sub.cost > 0 && Number.isFinite(referenceDose) && referenceDose > 0 &&
         Number.isFinite(quantity) && quantity > 0)) return 0;
   // 按实际用量计价；体重相关医嘱以 70 kg 的实际用量为参考。
-  const weightScale = /\/kg\b/.test(sub.unit || '') ? dosingWeight(patient) / REFERENCE_DOSING_WEIGHT : 1;
+  const weightScale = /\/kg\b/.test(sub.unit || '') ? routeDosingWeight(patient, sub.routes?.[0]) / REFERENCE_DOSING_WEIGHT : 1;
   const billedQuantity = sub.billingStep > 0 ? Math.ceil(quantity / sub.billingStep) * sub.billingStep : quantity;
   return sub.cost * (billedQuantity / referenceDose) * weightScale;
 }
@@ -2540,7 +2626,8 @@ function markCirculatorySupport(S) {
 }
 
 function circulationStable(S, pressure) {
-  return hasPulse(S) && pressure.sys >= CIRCULATION_MIN_SYSTOLIC && pressure.map >= CIRCULATION_MIN_MAP;
+  const { systolicMin, mapMin } = patientVitalRanges(S);
+  return hasPulse(S) && pressure.sys >= systolicMin && pressure.map >= mapMin;
 }
 
 function hasMechanicalCirculatorySupport(S) {
@@ -2644,8 +2731,8 @@ function vaEcmoReadings(S) {
 }
 
 function supportPerfusionReading(S, map) {
-  if (map < 45 || S.do2 < 0.5 * S.do2Crit) return '明显受损';
-  return map < CIRCULATION_MIN_MAP || S.do2 < S.do2Crit ? '再充盈延迟' : '再充盈无明显延迟';
+  if (map < 45 * (S.bodyPhysiology?.pressure ?? 1) || S.do2 < 0.5 * S.do2Crit) return '明显受损';
+  return map < patientVitalRanges(S).mapMin || S.do2 < S.do2Crit ? '再充盈延迟' : '再充盈无明显延迟';
 }
 
 function iabpReadings(S) {
@@ -2986,31 +3073,26 @@ function give(S, drugId, dose, route, bill = true) {
   if (SUB) {
     const s = SUB.byId(drugId);
     if (s) {
-      const selectedRoute = s.routes?.find(x => x.r === (route || s.route));
-      const pumpRoute = selectedRoute?.pumpHalfLife ? selectedRoute :
-        route === '泵入' ? s.routes?.find(rt => rt.pumpHalfLife) : undefined;
-      if (pumpRoute) {
-        const rate = dose ?? pumpRoute.d;
-        if (!(Number.isFinite(rate) && rate > 0) || rate > (pumpRoute.maxDose ?? Infinity)) return null;
-        return changePump(S, s, pumpRoute, rate);
-      }
-      if (!selectedRoute && route && route !== s.route) return null;
-      const timedRoute = selectedRoute?.infusionMinutes || selectedRoute?.infusionMinutesPerUnit;
-      const d = dose ?? (selectedRoute?.d ?? s.dose);
-      if (s.id === 'ketamine' && (!selectedRoute || !(Number.isFinite(d) && d > 0))) return null;
-      if (timedRoute && (!(Number.isFinite(d) && d > 0) || d > (selectedRoute.maxDose ?? Infinity))) return null;
-      if ((s.id === 'heparin' || s.id === 'bicarb') && !(Number.isFinite(d) && d > 0)) return null;
+      const guide = medicationDoseGuide(S, s.id, route, dose);
+      if (!validMedicationDose(guide)) return null;
+      const selectedRoute = medicationRoute(s, guide.route);
+      const d = guide.dose;
+      if (guide.route === '骨内推注' && !hasIntraosseousAccess(S)) return null;
+      if (selectedRoute.pumpHalfLife) return changePump(S, s, selectedRoute, d);
+      const timedRoute = selectedRoute.infusionMinutes || selectedRoute.infusionMinutesPerUnit;
       const infusionMinutes = timedRoute ? SUB.infusionMinutesFor(selectedRoute, d) : undefined;
       if (timedRoute && (!(infusionMinutes > 0) || !Number.isFinite(infusionMinutes))) return null;
       const cost = bill ? drugPrice(s, d, S.patient) : 0;
       chargeSubstance(S, s, cost);
-      const on = selectedRoute?.on ?? s.onset;
-      const du = selectedRoute?.du ?? s.dur;
+      const on = selectedRoute.on ?? s.onset;
+      const du = selectedRoute.du ?? s.dur;
       // 静滴按该途径的默认总量换算强度；旧胰岛素有限泵入沿用 10 U 标尺。
-      const refDose = s.id === 'insulin' && infusionMinutes ? s.dose : (selectedRoute?.d ?? s.dose);
+      const medicalRescue = guide.regimen === 'hypoglycemia' || guide.regimen === 'persistentSeizure';
+      const refDose = medicalRescue ? guide.referenceDose
+        : s.id === 'insulin' && infusionMinutes ? s.dose : selectedRoute.d ?? s.dose;
       // 凝血因子补充和 MTX 裂解先接收总量，再由救援模型按体重换算浓度。
       const totalAmountScale = s.eff.warfarinFactors || s.eff.mtxCleavage
-        ? dosingWeight(S.patient) / REFERENCE_DOSING_WEIGHT : 1;
+        ? routeDosingWeight(S.patient, selectedRoute) / REFERENCE_DOSING_WEIGHT : 1;
       const scale = d / (refDose || 1) * totalAmountScale;
       const pkMul = root.TRAITS?.pkDurationMultiplier?.(S, s.id) || S.pkScale || 1;
       S.pk = S.pk || [];
@@ -3018,15 +3100,19 @@ function give(S, drugId, dose, route, bill = true) {
       if (BENZODIAZEPINES.has(s.id) && benzodiazepineExposure(S).load <= 0.1) {
         S.benzoBaseline = { gcs: S.gcs, rr: S.rr };
       }
-      const order = { id: s.id, n: s.n, t: S.t, route: selectedRoute?.r || s.route,
-                      onset: on, dur: du * pkMul, eff: s.eff, scale,
-                      ...(infusionMinutes ? { infusionMinutes, dose: d, unit: s.unit, givenIndex: S.given.length,
+      // 急救葡萄糖按每公斤供糖量校准升糖，容量仍由实际输注的毫升数决定。
+      const eff = guide.regimen === 'hypoglycemia' ? { glu: 3.6, vol: refDose / 1000 } : s.eff;
+      const order = { id: s.id, n: s.n, t: S.t, route: guide.route,
+                      onset: on, dur: du * pkMul, eff, scale,
+                      ...(guide.regimen === 'arrest' ? { arrestDoseScale: d / guide.referenceDose } : {}),
+                      ...(infusionMinutes ? { infusionMinutes, dose: d, unit: guide.unit, givenIndex: S.given.length,
                         doseEffectsOnDelivery: true } : {}) };
       if (infusionMinutes && s.id === 'nacetylcysteine') order.apapReduction = (S.tox.apap || 0) * d / refDose;
       S.pk.push(order);
       if (s.id === 'protamine') neutralizeHeparin(S, scale);
       if (scale > 0 && isTimedCirculatorySupport(order)) markCirculatorySupport(S);
-      S.given.push({ id: s.id, n: s.n, d, unit: s.unit, route: route || s.route, t: S.t, cost,
+      S.given.push({ id: s.id, n: s.n, d, unit: guide.unit, route: guide.route, t: S.t, cost,
+                      ...(guide.weightKg != null ? { dosingWeight: guide.weightKg, totalDose: guide.total, totalUnit: guide.totalUnit } : {}),
                      ...(infusionMinutes ? { infusionMinutes } : {}) });
       if (!infusionMinutes) root.TRAITS?.onDrug(S, s, d);
       /* 性激素类药物：给药后进入体内激素库（12 h 半衰期），由 tick 里的激素段合并到 S.estrogen/testosterone */
@@ -3044,14 +3130,15 @@ function give(S, drugId, dose, route, bill = true) {
       if (s.id === 'pralidoxime' && !infusionMinutes) S.tox.op = Math.max(0, S.tox.op - d * 2);
       if (infusionMinutes) logInfusionStart(S, order);
       else {
-        const label = `给予 ${s.n} ${d}${s.unit}（${route || s.route || '静推'}${s.id === 'ketamine' ? '，共 ' + r1(d * S.patient.weight) + ' mg' : ''}）`;
+        const total = guide.unit === guide.totalUnit ? '' : `，共 ${Number(guide.total.toPrecision(6))} ${guide.totalUnit}`;
+        const label = `给予 ${s.n} ${d}${guide.unit}（${guide.route}${total}）`;
         S.log.push([fmt(S.t), label, 'good', S.t, null, true]);
       }
       if (s.id === 'calcium' || s.id === 'calcium_cl') giveCalciumProtection(S, s.id, d, s.dur);
       if (s.id === 'insulin' && !infusionMinutes) S.eff.insulin = Math.min(3.5, S.eff.insulin + d / 10);
       /* 苯二氮卓：终止癫痫发作（但也会压低意识——这是本病例的教学点） */
       if ((s.id === 'diazepam' || s.id === 'lorazepam' || s.id === 'midazolam') && (S.seizure || 0) > 0)
-        applyDelta(S, 'seizure', -0.55 * (d / 10));
+        applyDelta(S, 'seizure', guide.regimen === 'seizure' ? -0.8 * d / guide.referenceDose : -0.55 * (d / 10));
       /* 碳酸氢钠：三环类中毒的解毒机制（碱化血液 + 钠负荷，窄化 QRS） */
       if (s.id === 'bicarb' && !infusionMinutes && S.tca > 0) applyDelta(S, 'tca', -0.12 * scale);
       /* 儿茶酚胺的"在体"标记：供除颤成功率等旧逻辑使用（SVR 走 S.mod.svr 的乘法路径） */
@@ -3128,25 +3215,124 @@ function accessState(S) {
   return { lines, attempt, available: VASCULAR.hasAccess(S.vascularAccess) };
 }
 
-function medicationOrder(id, dose, route) {
+const MEDICATION_INDICATIONS = {
+  arrest: '儿童心搏骤停',
+  anaphylaxis: '儿童过敏性休克',
+  seizure: '儿童惊厥持续状态一线止惊',
+  persistentSeizure: '儿童惊厥持续状态二线止惊',
+  hypoglycemia: '儿童严重低血糖急救',
+  asthma: '儿童急性哮喘发作，间歇雾化',
+  asthmaAdjunct: '儿童中重度哮喘发作，联合短效支气管扩张剂雾化',
+  asthmaSteroid: '儿童急性哮喘发作，全身糖皮质激素',
+  analgesia: '儿童发热不适或轻中度疼痛',
+};
+
+function medicationRoute(drug, route) {
+  const routes = drug.routes || [{ r: drug.route, d: drug.dose }];
+  return routes.find(item => item.r === (route || drug.route)) ||
+    (route === '泵入' ? routes.find(item => item.pumpHalfLife) : null);
+}
+
+function hasIntraosseousAccess(S) {
+  return S?.vascularAccess?.lines?.some(line => line.type === 'io') === true;
+}
+
+function pediatricMedicationBlocker(S, drug, route, regimen) {
+  if (drug.id === 'epi') {
+    const arrestConfirmed = isArrest(S) && (S.rhythm !== 'pea' || S.centralPulseCheck?.present === false || S.cprUntil > S.t);
+    if (regimen === 'anaphylaxis') return arrestConfirmed ? '心搏骤停请使用复苏途径' : null;
+    if (regimen !== 'arrest') return '儿童复苏请选择静推或经骨内通路推注，严重过敏请选择肌注';
+    if (!arrestConfirmed) return '此处方用于已识别的心搏骤停，请评估中央脉搏';
+    if (route.r === '静推' && hasIntraosseousAccess(S)) return '当前为骨内通路，请选择骨内推注';
+  }
+  if (drug.id === 'dextrose10' && !regimen) return '儿童维持输液需按病情另定；严重低血糖请选择缓慢静注';
+  if (drug.id === 'dextrose50') return '儿童低血糖急救请选择 10% 葡萄糖';
+  if (drug.id === 'salbutamol' && !regimen) return '儿童常规支气管扩张使用吸入途径';
+  if (['asthmaSteroid', 'analgesia'].includes(regimen) && route.r === '口服' && (S.gcs < 13 || S.vent)) {
+    return regimen === 'asthmaSteroid' ? '当前患者无法安全口服，可改用静脉给药' : '当前患者无法安全口服';
+  }
+  return null;
+}
+
+function medicationDoseGuide(S, id, route, dose) {
   const drug = root.SUBSTANCES?.byId(id);
   const legacy = Object.hasOwn(DRUGS, id) ? DRUGS[id] : null;
-  const routeName = route || drug?.route || legacy?.routes[0];
-  const routes = drug?.routes || (drug ? [{ r: drug.route, d: drug.dose }] : []);
-  const selected = routes.find(item => item.r === routeName) ||
-    (routeName === '泵入' ? routes.find(item => item.pumpHalfLife) : null);
+  const age = S?.patient?.age ?? S?.cas?.patient?.age ?? S?.cas?.age;
+  const pediatric = Number.isFinite(age) && age >= 0 && age < 18;
+  const preferredRoute = pediatric && id === 'dextrose10' ? '缓慢静注'
+    : pediatric && id === 'dexamethasone' && S.gcs >= 13 && !S.vent ? '口服'
+    : pediatric && id === 'epi' && hasIntraosseousAccess(S) && isArrest(S) ? '骨内推注' : null;
+  const routeName = route || preferredRoute || drug?.route || legacy?.routes[0];
+  const selected = drug ? medicationRoute(drug, routeName) : null;
   if (drug ? !selected : !legacy?.routes.includes(routeName)) return null;
-  const amount = dose ?? selected?.d ?? legacy?.defaultDose;
-  if (!(Number.isFinite(amount) && amount > 0) || amount > (selected?.maxDose ?? Infinity)) return null;
-  const actualRoute = selected?.r ?? routeName;
-  return { id: drug?.id ?? id, dose: amount, route: actualRoute,
-    vascular: /静|输血|输注|输液|泵入/.test(actualRoute) };
+  const unit = selected?.unit ?? drug?.unit ?? legacy?.unit;
+  const pediatricDose = pediatric ? selected?.pediatricDose : null;
+  const regimen = pediatricDose?.indication;
+  const perKgInput = /\/kg\b/.test(unit);
+  const totalUnit = unit.replace('/kg', '');
+  const weight = S?.patient?.weight;
+  const hasWeight = Number.isFinite(weight) && weight > 0;
+  const weightKg = pediatricDose ? (hasWeight ? weight : null) : perKgInput ? routeDosingWeight(S?.patient, selected) : null;
+  const weightBasis = weightKg == null ? null : selected?.maxDosingWeight
+    ? `实际体重（至多 ${selected.maxDosingWeight} kg）` : hasWeight ? '实际体重' : '模拟参考体重';
+  let referenceDose = selected?.d ?? legacy?.defaultDose;
+  let maxDose = selected?.maxDose;
+  const youngerDose = pediatricDose?.younger;
+  const ageMaxDose = youngerDose && age < youngerDose.age ? youngerDose.maxDose : pediatricDose?.maxDose;
+  const protocolMaxDose = regimen === 'anaphylaxis' && weightKg < 30 ? 0.3 : ageMaxDose;
+  if (pediatricDose) {
+    const { perKg, weightThreshold, lowerWeightDose, higherWeightDose } = pediatricDose;
+    referenceDose = weightKg == null ? null : perKg
+      ? Number(Math.min(perKg * weightKg, protocolMaxDose ?? Infinity).toPrecision(12))
+      : weightKg < weightThreshold ? lowerWeightDose : higherWeightDose;
+    maxDose = referenceDose;
+  }
+  let unavailableReason = null;
+  if (S && selected) {
+    if (selected.pediatricOnly && !pediatric) unavailableReason = '此途径用于儿科急救';
+    else if (pediatric && pediatricDose && !hasWeight) unavailableReason = '按公斤给药前需确认患儿体重';
+    else if (pediatric) unavailableReason = pediatricMedicationBlocker(S, drug, selected, regimen);
+    else if (selected.arrestOnly && !isArrest(S)) unavailableReason = '此途径用于心搏骤停';
+  }
+  const amount = dose ?? referenceDose;
+  const perKg = pediatricDose?.perKg ?? (perKgInput ? referenceDose : null);
+  const minDose = pediatricDose && referenceDose ? Number((referenceDose / 100).toPrecision(12)) : null;
+  return {
+    route: selected?.r ?? routeName, unit, referenceDose,
+    dose: amount, total: perKgInput ? amount * weightKg : amount, totalUnit, weightKg, weightBasis,
+    perKg, perKgUnit: perKg == null ? null : perKgInput ? unit : `${unit}/kg`,
+    minDose, maxDose, maxTotalDose: maxDose == null ? null : perKgInput ? maxDose * weightKg : maxDose,
+    protocolMaxDose, regimen, indication: MEDICATION_INDICATIONS[regimen],
+    pediatricAdapted: Boolean(pediatricDose),
+    adultCatalogDose: pediatric && !pediatricDose && !perKgInput && drug?.kind === 'drug',
+    preferred: preferredRoute === selected?.r, unavailableReason,
+  };
+}
+
+function validMedicationDose(guide) {
+  return guide && !guide.unavailableReason && Number.isFinite(guide.dose) &&
+    guide.dose > 0 && guide.dose >= (guide.minDose ?? 0) && guide.dose <= (guide.maxDose ?? Infinity);
+}
+
+function medicationOrder(id, dose, route, S) {
+  const guide = medicationDoseGuide(S, id, route, dose);
+  if (!validMedicationDose(guide)) return null;
+  const drug = root.SUBSTANCES?.byId(id);
+  const actualRoute = guide.route;
+  return { id: drug?.id ?? id, dose: guide.dose, route: actualRoute,
+    vascular: /静|骨内|输血|输注|输液|泵入/.test(actualRoute) };
 }
 
 function orderMedication(S, id, dose, route) {
   if (!accessOpen(S)) return { ok: false, status: 'invalid', reason: '当前病例已结束' };
-  const order = medicationOrder(id, dose, route);
-  if (!order) return { ok: false, status: 'invalid', reason: '给药途径或剂量无效' };
+  const order = medicationOrder(id, dose, route, S);
+  if (!order) {
+    const reason = medicationDoseGuide(S, id, route, dose)?.unavailableReason ?? '给药途径或剂量无效';
+    return { ok: false, status: 'invalid', reason };
+  }
+  if (order.route === '骨内推注' && !hasIntraosseousAccess(S)) {
+    return { ok: false, status: 'access', reason: '未建立骨内通路' };
+  }
   if (order.vascular && !VASCULAR.hasAccess(S.vascularAccess)) {
     return { ok: false, status: 'access', reason: '未建立血管通路' };
   }
@@ -3206,12 +3392,12 @@ function renalDiureticCapacity(S) {
 }
 
 function urineOutput(S, renalPerf, includeOsmoticDiuresis = true, drugDiuresis = drugInducedDiuresis(S)) {
-  const volFactor = clamp((S.vol - 2.3) / 2.1, 0.02, 1.6);
+  const volFactor = clamp((S.vol / (S.bodyPhysiology?.volume ?? 1) - 2.3) / 2.1, 0.02, 1.6);
   const osmoticDiuresis = includeOsmoticDiuresis ? clamp((S.glu - 12) * 0.28, 0, 4.5) : 0;
   const renalCapacity = renalDiureticCapacity(S);
   const nativeCapacity = S.tags.includes('aki') ? renalCapacity : 1;
   const outflowLimit = S.tags.includes('bph') && !S.urineDrained ? 0.08 : 10;
-  const nativeOutput = (0.95 * renalPerf * volFactor + osmoticDiuresis) * nativeCapacity;
+  const nativeOutput = (0.95 * renalPerf * volFactor + osmoticDiuresis) * nativeCapacity * (S.bodyPhysiology?.urine ?? 1);
   const produced = (nativeOutput + drugDiuresis * renalCapacity) * (1 - 0.50 * heatInjuryEffect(S));
   return clamp(produced, 0, outflowLimit);
 }
@@ -3219,7 +3405,7 @@ function urineOutput(S, renalPerf, includeOsmoticDiuresis = true, drugDiuresis =
 function akiUrineRates(S) {
   const weight = S.patient?.weight ?? S.weight;
   const measured = 60 * S.uo;
-  const renalPerf = clamp(computeMap(S) / 85, 0.12, 1.25);
+  const renalPerf = clamp(computeMap(S) / (85 * (S.bodyPhysiology?.pressure ?? 1)), 0.12, 1.25);
   const spontaneous = Number.isFinite(S.uo) && weight > 0
     ? Math.min(measured, 60 * urineOutput(S, renalPerf, false, 0)) / weight : null;
   return { measured, spontaneous, weight };
@@ -3451,6 +3637,10 @@ function advancePhysiology(S, dtSec) {
   const thyroidDepression = clamp(S.myxedemaSeverity || 0, 0, 1);
   const metabolic = metabolicInjuryEffects(S);
   const previousTime = S.t;
+  const body = S.bodyPhysiology;
+  const volumeScale = body?.volume ?? 1;
+  const pressureScale = body?.pressure ?? 1;
+  const tidalScale = body?.tidal ?? 1;
   S.t += dtSec;
   const afe = hasAmnioticFluidEmbolism(S);
   if (afe) advanceAfePulmonaryLoad(S);
@@ -3636,8 +3826,8 @@ function advancePhysiology(S, dtSec) {
       S.thyroidTherapyActivity[p.id] = clamp(activity, 0, 1);
     }
     if (p.id === 'levothyroxine') S.thyroidReplacement = Math.max(S.thyroidReplacement, p.scale * cMod);
-    if (nonShockableArrest && p.id === 'epi' && p.route === '静推' && el <= p.dur) {
-      arrestEpinephrine = Math.max(arrestEpinephrine, clamp(p.scale, 0, 1) * cMod);
+      if (nonShockableArrest && p.id === 'epi' && (p.route === '静推' || p.route === '骨内推注') && el <= p.dur) {
+        arrestEpinephrine = Math.max(arrestEpinephrine, clamp(p.arrestDoseScale ?? p.scale, 0, 1) * cMod);
     }
     /* 相邻剂量的残余暴露累加；起效前逐步建立呼吸抑制。 */
     if (activeAtStepEnd && opioid) {
@@ -3764,15 +3954,15 @@ function advancePhysiology(S, dtSec) {
 
   /* ---------- 2. 体液分布：血浆 / 组织间液 / 肺水 ---------- */
   /* 组织间液经淋巴回流清除（替代原来"容量只有血管一个房室"的设定） */
-  const lymph = 0.015 * Math.max(0, S.interstitium - 11) * dtMin;
-  S.interstitium = clamp(S.interstitium - lymph, 8.5, 24);
+  const lymph = 0.015 * Math.max(0, S.interstitium - 11 * volumeScale) * dtMin;
+  S.interstitium = clamp(S.interstitium - lymph, 8.5 * volumeScale, 24 * volumeScale);
   /* 低容量时毛细血管再充盈：把组织间液吸回血管（补液后 Hb 被稀释的机制） */
-  if (S.vol < 4.2 && S.interstitium > 11.05) {
-    const refill = Math.min(0.030 * (S.interstitium - 11), 0.02) * dtMin;
+  if (S.vol < 4.2 * volumeScale && S.interstitium > 11.05 * volumeScale) {
+    const refill = Math.min(0.030 * (S.interstitium - 11 * volumeScale), 0.02 * volumeScale) * dtMin;
     S.interstitium -= refill; S.vol += refill;
-  } else if (afe && S.afeBloodLoss > 0.2 && S.vol < 4.2 && S.interstitium > 10.4) {
+  } else if (afe && S.afeBloodLoss > 0.2 && S.vol < 4.2 * volumeScale && S.interstitium > 10.4 * volumeScale) {
     // Low capillary pressure mobilizes interstitial water after acute obstetric blood loss.
-    const refill = Math.min(0.020 * (4.2 - S.vol) * dtMin, S.interstitium - 10.4);
+    const refill = Math.min(0.020 * (4.2 * volumeScale - S.vol) * dtMin, S.interstitium - 10.4 * volumeScale);
     S.interstitium -= refill; S.vol += refill;
   }
   /* 尿量带走血管内水 */
@@ -3780,12 +3970,12 @@ function advancePhysiology(S, dtSec) {
   /* 动脉性出血受血压调制：MAP 越高出得越快（这是"允许性低血压"的生理依据） */
   const pressF = 1 + (S.bleedPressDep || 0) * clamp(((S.map ?? 80) - 70) / 60, -0.45, 0.9);
   const uoVol = S.uo * dtMin / 1000;
-  S.vol = clamp(S.vol - uoVol * 0.40, 1.5, 7.8);
-  S.interstitium = clamp((S.interstitium || 11) - uoVol * 0.60, 8.5, 24);
+  S.vol = clamp(S.vol - uoVol * 0.40, 1.5 * volumeScale, 7.8 * volumeScale);
+  S.interstitium = clamp((S.interstitium || 11 * volumeScale) - uoVol * 0.60, 8.5 * volumeScale, 24 * volumeScale);
   /* 维持水摄入：不喝水的人 7 h 也会浓缩；补上后 Hb/血钾不再漂 */
   const maintenanceReference = S.cas?.exploration === true ? 4.75 : 5.4;
-  const maintenanceIntake = 0.0017 * clamp((maintenanceReference - S.vol) / 0.9, 0, 1);
-  S.vol = clamp(S.vol + maintenanceIntake * dtMin, 1.5, 7.8);
+  const maintenanceIntake = 0.0017 * (body?.urine ?? 1) * clamp((maintenanceReference - S.vol / volumeScale) / 0.9, 0, 1);
+  S.vol = clamp(S.vol + maintenanceIntake * dtMin, 1.5 * volumeScale, 7.8 * volumeScale);
 
   // 快进跨过常规透析结束时，只结算仍接通回路的时间。
   const dialysisMinutes = clamp(((S.dialysisUntil ?? previousTime) - previousTime) / 60, 0, dtMin);
@@ -3794,12 +3984,13 @@ function advancePhysiology(S, dtSec) {
   const dialysisClearance = -Math.expm1(-Math.LN2 * (dialysisMinutes / 90 + crrtMinutes / 150));
   if (dialysisClearance > 0) {
     // 容量过多时进行等渗超滤，低容量或低血压时暂停净脱水。
-    const congestion = Math.max((S.interstitium - 11) / 2, (S.lungWater - 0.25) / 0.4, (S.vol - 4.9) / 0.7);
-    const volumeReserve = clamp((S.vol - 4.2) / 0.5, 0, 1);
-    const pressureReserve = clamp(((S.map ?? 80) - 60) / 15, 0, 1);
-    const requestedRemoval = (0.010 * dialysisMinutes + 0.0025 * crrtMinutes)
+    const relativeVolume = S.vol / volumeScale;
+    const congestion = Math.max((S.interstitium / volumeScale - 11) / 2, (S.lungWater - 0.25) / 0.4, (relativeVolume - 4.9) / 0.7);
+    const volumeReserve = clamp((relativeVolume - 4.2) / 0.5, 0, 1);
+    const pressureReserve = clamp(((S.map ?? 80) / pressureScale - 60) / 15, 0, 1);
+    const requestedRemoval = (0.010 * dialysisMinutes + 0.0025 * crrtMinutes) * volumeScale
       * clamp(congestion, 0, 1) * volumeReserve * pressureReserve;
-    const removable = Math.min(Math.max(0, S.vol - 4.2) / 0.60, Math.max(0, S.freeWater + 3) / 0.85);
+    const removable = Math.min(Math.max(0, S.vol - 4.2 * volumeScale) / 0.60, Math.max(0, S.freeWater + 3 * volumeScale) / 0.85);
     applyDelta(S, 'vol', -Math.min(requestedRemoval, removable));
   }
 
@@ -3811,9 +4002,9 @@ function advancePhysiology(S, dtSec) {
   S.map = Math.round(mapNow);
 
   /* ---------- 4. 肾脏：GFR、尿量、肌酐一阶滞后 ---------- */
-  const renalPerf = clamp(mapNow / 85, 0.12, 1.25);
-  const hypovol = clamp((S.vol - 1.6) / 2.9, 0.15, 1.15);
-  if (S.tags.includes('aki') && S.renalFactor < 0.68 && !inArrest && mapNow >= 65 && S.vol >= 3.8 &&
+  const renalPerf = clamp(mapNow / (85 * pressureScale), 0.12, 1.25);
+  const hypovol = clamp((S.vol / volumeScale - 1.6) / 2.9, 0.15, 1.15);
+  if (S.tags.includes('aki') && S.renalFactor < 0.68 && !inArrest && mapNow >= 65 * pressureScale && S.vol >= 3.8 * volumeScale &&
       S.k <= DISCHARGE_K_MAX && S.hco3 >= 18 && (!S.tags.includes('bph') || S.urineDrained)) {
     // 灌注与代谢稳定后，急性损伤逐步恢复，保留病例的慢性肾病背景。
     S.renalFactor += (0.68 - S.renalFactor) * -Math.expm1(-dtMin / 75);
@@ -3830,7 +4021,7 @@ function advancePhysiology(S, dtSec) {
 
   // 肺水由静水压和复张后的通透性共同增加，药物清除量取实际增加的尿量。
   S.pcwp = computePcwp(S);
-  const filtrationPressure = S.pcwp - 13 + Math.max(0, (S.interstitium - 11) * 3);
+  const filtrationPressure = S.pcwp - 13 + Math.max(0, (S.interstitium / volumeScale - 11) * 3);
   const lungWaterChange = (0.0018 * filtrationPressure - 0.012 - 0.014 * drugUrine) * dtMin;
   S.lungWater = clamp(S.lungWater + lungWaterChange + advanceReexpansionEdema(S, dtMin), 0.05, 1.5);
   if (dialysisClearance > 0) {
@@ -3852,7 +4043,7 @@ function advancePhysiology(S, dtSec) {
   }
 
   /* ---------- 5. 钠与水：渗透压由 Na 质量 / ECF 水决定 ---------- */
-  const sodiumVolume = Math.max(6, S.ecfVd + S.freeWater);
+  const sodiumVolume = Math.max(6 * volumeScale, S.ecfVd + S.freeWater);
   if (dialysisClearance > 0) {
     // 模拟调钠后的透析液，将回路对血钠的贡献限制在 24 h 内 6 mmol/L。
     const sodiumGradient = 140 - (S.naMass || 1680) / sodiumVolume;
@@ -3874,9 +4065,9 @@ function advancePhysiology(S, dtSec) {
   // 高钠时保留纠正水缺失所需的水，超出的无电解质水才参与额外清除。
   const waterNeeded = Math.max(0, (S.naMass - salineVolume * S.na) / 140 - S.ecfVd);
   const waterLoss = Math.max(0, extraWater - salineVolume - waterNeeded) * clearedFraction;
-  S.naMass = clamp(S.naMass - salineLoss * S.na, 600, 3200);
+  S.naMass = clamp(S.naMass - salineLoss * S.na, 600 * volumeScale, 3200 * volumeScale);
   S.freeWater = clamp(S.freeWater + (S.freeWaterRate || 0) * dtMin - salineLoss - waterLoss
-      - S.uo * dtMin / 1000 * 0.35, -3, 14);
+      - S.uo * dtMin / 1000 * 0.35, -3 * volumeScale, 14 * volumeScale);
   /* 脑水肿：绝对低渗 + 血钠下降速率（dICP/dt ∝ -dNa/dt） + 严重高血压
      —— 替代原来模块里直接给 S.gcs 设上限的做法 */
   const icpDrive = 0.0018 * Math.max(0, 126 - S.na)         // 绝对低渗 → 水进入脑细胞
@@ -3927,7 +4118,7 @@ function advancePhysiology(S, dtSec) {
   if (!S.vent) updateOxygenSupply(S);
   /* 根据当前各病理负荷估算死腔，肺水回落时有效肺泡通气随之恢复。 */
   const vdvtEff = effectiveDeadSpace(S);
-  S.vco2 = (200 * (1 + 0.22 * (S.infection || 0)) + 9 * Math.max(0, S.temp - 37)) * metabolicRate;
+  S.vco2 = (200 * (1 + 0.22 * (S.infection || 0)) + 9 * Math.max(0, S.temp - 37)) * metabolicRate * (body?.ventilation ?? 1);
   const airwayVolumeFactor = 1 - 0.38 * (S.airwayResistance || 0);
   let tidalVolume = S.vt;
   if (S.vent) {
@@ -3938,7 +4129,7 @@ function advancePhysiology(S, dtSec) {
     tidalVolume = settings.deliveredTidalVolume * -Math.expm1(-settings.expiratoryTime / expiratoryTimeConstant);
   }
   const alveolarVentilation = tidalVolume * (1 - 0.40 * pleuralLoad) * (1 - vdvtEff) * S.rr / 1000;
-  const va = Math.max(0.35, alveolarVentilation);   // L/min
+  const va = Math.max(0.35 * tidalScale, alveolarVentilation);   // L/min
   /* PaCO₂ = 0.863 × VCO₂(mL/min) / VA(L/min) —— 肺泡通气方程 */
   const nativePaco2 = 0.863 * S.vco2 / va;
   const sweep = ADVANCED.hasEcmo(S) ? 10 * ecmoGasExchangeFraction(S) * Math.min(S.co / 3, 1) : 0;
@@ -3971,7 +4162,7 @@ function advancePhysiology(S, dtSec) {
   // 严重颅内压迫可抑制脑干呼吸驱动，机械通气仍可维持氧合。
   const brainstemDrive = 1 - 0.90 * clamp((S.icp - 0.95) / 0.70, 0, 1);
   const neuroglycopenicDrive = 1 - 0.96 * metabolic.hypogly;
-  const rrT = clamp((12 - 8 * depress - 7 * thyroidDepression + (S.mod.rr || 0) + chemo + hypoxDrive + 30 * workLoad
+  const rrT = clamp(((body?.rrRest ?? 12) - 8 * depress - 7 * thyroidDepression + (S.mod.rr || 0) + chemo + hypoxDrive + 30 * workLoad
                      + toxRr + envRr + (S.tags.includes('dka') ? 6 : 0)) * fatigueF * brainstemDrive * neuroglycopenicDrive, 3, 55);
   if (S.vent) {
     /* 机械通气消除呼吸肌疲劳。 */
@@ -3981,12 +4172,12 @@ function advancePhysiology(S, dtSec) {
   }
   /* 独立估算自主潮气量，供撤机评估及撤机后的自主呼吸使用。 */
   const spontaneousRate = S.vent ? rrT : S.rr;
-  const vtT = clamp(450 * airwayVolumeFactor * (1 - 0.25 * S.fatigue)
+  const vtT = clamp(450 * tidalScale * airwayVolumeFactor * (1 - 0.25 * S.fatigue)
                     * (1 - 0.45 * depress)
-                    * clamp(1 - 0.012 * Math.max(0, spontaneousRate - 24), 0.6, 1), 150, 800);
+                    * clamp(1 - 0.012 * Math.max(0, spontaneousRate - 24), 0.6, 1), 150 * tidalScale, 800 * tidalScale);
   S.vt = lerp(S.vt, vtT, clamp(0.3 * dtMin, 0, 1));
   S.spontaneousRr = inArrest ? 0 : rrT;
-  S.spontaneousCO2 = 0.863 * S.vco2 / Math.max(0.35, vtT * (1 - 0.40 * pleuralLoad) * (1 - vdvtEff) * S.spontaneousRr / 1000);
+  S.spontaneousCO2 = 0.863 * S.vco2 / Math.max(0.35 * tidalScale, vtT * (1 - 0.40 * pleuralLoad) * (1 - vdvtEff) * S.spontaneousRr / 1000);
   S.respiratoryAssessmentAt = S.t;
   trackRoomAirObservation(S);
   /* 持续的大呼吸（Kussmaul / 代酸代偿）本身会消耗呼吸肌耐力
@@ -4005,19 +4196,21 @@ function advancePhysiology(S, dtSec) {
   if (!inArrest) S.sv = nativeSv;
 
   /* 代偿储备：长期低灌注耗尽交感代偿（v0.2 已加，保留） */
-  if (mapNow < 65) S.compReserve = Math.max(0, (S.compReserve == null ? 1 : S.compReserve) - 0.012 * dtMin);
-  else if (mapNow > 74) S.compReserve = Math.min(1, (S.compReserve == null ? 1 : S.compReserve) + 0.012 * dtMin);
-  const reserve = (S.compReserve == null ? 1 : S.compReserve);
+  const resilience = S.traits?.find(trait => trait.compensationScale)?.compensationScale ?? 1;
+  const perfusionPressure = mapNow / pressureScale;
+  if (perfusionPressure < 65) S.compReserve = Math.max(0, (S.compReserve ?? 1) - 0.012 * dtMin / resilience);
+  else if (perfusionPressure > 74) S.compReserve = Math.min(1, (S.compReserve ?? 1) + 0.012 * dtMin * resilience);
+  const reserve = S.compReserve ?? 1;
 
-  const hypovolemic = Math.max(0, (4.2 - S.vol) / 1.6);
-  const symp = clamp((85 - mapNow) / 30 + hypovolemic * 0.8 + 0.15, 0, 2.2);
+  const hypovolemic = Math.max(0, (4.2 - S.vol / volumeScale) / 1.6);
+  const symp = clamp((85 - perfusionPressure) / 30 + hypovolemic * 0.8 + 0.15, 0, 2.2);
   const stress = S.procedureStress;
   const stimulus = stress ? stress.strength * clamp(1 - (S.t - stress.t) / 180, 0, 1) : 0;
   /* 高钾抑制心肌传导：K>5.5 起心率下降，K>7 可出现窦室传导甚至停搏（原来只有室颤一条路） */
   const kHr = S.k > 5.5 ? -clamp((S.k - 5.5) * 13, 0, 55) : 0;
   /* 高钾心电图：K>5.5 T 波高尖 → K>6.5 QRS 增宽 → K>7.5 正弦波 */
   S.qrsWide = Math.max(S.k > 6.2 ? clamp((S.k - 6.2) / 2.6, 0, 1) : 0, clamp(S.tca || 0, 0, 1));
-  const hrTarget = clamp(78 + symp * 32 + 14 * stimulus + (S.hrDrive || 0) - 47 * (S.digoxinLoad || 0) + (S.mod.hr || 0) + toxHr + envHr + wdHr
+  const hrTarget = clamp((body?.hrRest ?? 78) + symp * 32 + 14 * stimulus + (S.hrDrive || 0) - 47 * (S.digoxinLoad || 0) + (S.mod.hr || 0) + toxHr + envHr + wdHr
                          - 55 * (S.cholinergic || 0) + clamp((S.temp - 37) * 8, 0, 26) + kHr - 32 * thyroidDepression
                           - 5 * coolingDepth - clamp(((S.icp || 0) - 0.60) * 70, 0, 40) + (S.flushHr || 0), 28, 200);
   if (!inArrest && cardiacRate == null) {
@@ -4026,7 +4219,7 @@ function advancePhysiology(S, dtSec) {
   }
 
   /* 压力反射：有饱和（最多 1.9 倍），不是可以无限拉回 85 的比例控制器 */
-  const baro = Math.min(1.85, Math.pow(85 / Math.max(45, mapNow), 0.42));
+  const baro = Math.min(1.85, Math.pow(85 / Math.max(45, perfusionPressure), 0.42));
   /* 升压药/扩血管药：药物的血管张力效应（S.mod.svr，单位≈SVR）做成乘法增益。
      替代原来 `+ S.eff.norepi * 8` 的加法路径——那条路径只被旧 DRUGS 表赋值，
      物质库给的去甲肾上腺素根本走不到，而且旧实现还有一个 ±10/±15 的上限，
@@ -4077,14 +4270,14 @@ function advancePhysiology(S, dtSec) {
       0.2 * Math.min(focalBleed, upperGiRate || 0) * acidSuppression;
     // 曲张静脉的流量已按门静脉压力计算，单独并入全血损失。
     const lost = obstetricLoss + effectiveRate * pressF * dtMin / clamp(clotting, 0.15, 2.5) + varicealBleedRate * dtMin;  // L
-    const conc = S.rbcMass / Math.max(0.5, S.vol);        // g/L
-    S.rbcMass = Math.max(20, S.rbcMass - lost * conc);
-    S.vol = clamp(S.vol - lost, 1.5, 7.8);
-    S.freeWater = clamp((S.freeWater || 0) - lost * 0.85, -3, 14);
-    S.naMass = clamp((S.naMass || 0) - lost * 140 * 0.85, 600, 3200);
+    const conc = S.rbcMass / Math.max(0.5 * volumeScale, S.vol);        // g/L
+    S.rbcMass = Math.max(20 * volumeScale, S.rbcMass - lost * conc);
+    S.vol = clamp(S.vol - lost, 1.5 * volumeScale, 7.8 * volumeScale);
+    S.freeWater = clamp((S.freeWater || 0) - lost * 0.85, -3 * volumeScale, 14 * volumeScale);
+    S.naMass = clamp((S.naMass || 0) - lost * 140 * 0.85, 600 * volumeScale, 3200 * volumeScale);
   }
   /* Hb 是导出量 */
-  S.hb = clamp(S.rbcMass / Math.max(0.5, S.vol), 15, 210);
+  S.hb = clamp(S.rbcMass / Math.max(0.5 * volumeScale, S.vol), 15, 210);
 
   /* ---------- 12. 阿片中毒：由 opioidDepress 驱动（见第 1 节的呼吸驱动），
      这里不再直接钳制 mod.rr / mod.gcs ---------- */
@@ -4216,7 +4409,7 @@ function advancePhysiology(S, dtSec) {
   }
   updateCirculation(S);
   S.vo2 = (250 * (1 + 0.20 * (S.infection || 0)) + 12 * Math.max(0, S.temp - 37)
-        + (env.exercise ? 150 : 0)) * metabolicRate;
+        + (env.exercise ? 150 : 0)) * metabolicRate * (body?.flow ?? 1);
   S.do2Crit = 300 * (S.vo2 / 250);
   /* ---------- 15. 乳酸与酸碱 ---------- */
   const { production: lacProd, clearanceRate: lacClear } = lactateRates(S);
@@ -4259,7 +4452,7 @@ function advancePhysiology(S, dtSec) {
       - 6 * depress                                     // 阿片对意识的影响（替代 mod.gcs=-6 的钳制）
       - clamp((S.paco2 - 50) * 0.25, 0, 8)              // CO₂ 麻醉
       - clamp((7.00 - S.ph) * 90, 0, 10)
-      - clamp((60 - S.map) / 3, 0, 8)
+      - clamp((60 * pressureScale - S.map) / 3, 0, 8)
       - clamp((3.4 - S.glu) * 3.5, 0, 9)
       - 3 * metabolic.acid - 7 * metabolic.hypogly - 4 * metabolic.heat
       - clamp(((S.glu || 0) - 25) * 0.45, 0, 6)
@@ -4337,7 +4530,7 @@ function advanceCompressions(S, seconds) {
 }
 
 function cardiacPreload(S) {
-  return clamp((S.vol - 1.7 - 1.1 * (S.tensionPTX || 0) - 1.7 * (S.tamponade || 0)) / 2.7, 0.10, 1.30);
+  return clamp((S.vol / (S.bodyPhysiology?.volume ?? 1) - 1.7 - 1.1 * (S.tensionPTX || 0) - 1.7 * (S.tamponade || 0)) / 2.7, 0.10, 1.30);
 }
 
 function effectiveContractility(S, metabolic = metabolicInjuryEffects(S)) {
@@ -4355,12 +4548,13 @@ function nativeStrokeVolume(S, preload, rate = S.hr) {
   const failing = clamp((0.85 - (S.contractility ?? 0.92)) / 0.45, 0, 1);
   const afterload = clamp(1 - 0.025 * failing * Math.max(0, S.svr - 15), 0.30, 1.08);
   const pulmonaryResistance = clamp(1 - 0.075 * Math.max(0, (S.pvr || 1.8) - 2.0), 0.20, 1);
-  const filling = clamp(1 - 0.10 * Math.max(0, rate - 105) / 45, 0.80, 1);
+  const fillingReference = 105 + ((S.bodyPhysiology?.hrRest ?? 78) - 78);
+  const filling = clamp(1 - 0.10 * Math.max(0, rate - fillingReference) / 45, 0.80, 1);
   const rhythmFilling = CARDIAC_EMERGENCIES?.ventricularFilling(S) ?? 1;
   const rightVentricularFilling = S.rvInfarct ? CORONARY_EMERGENCIES?.rvFillingFactor(S,
     Math.max(drugActivity(S, 'nitroglycerin'), pumpEffect(S, 'nitroglycerin'))) ?? 1 : 1;
   return clamp(72 * preload * S.cEff * afterload * pulmonaryResistance * filling * rhythmFilling * rightVentricularFilling
-    * (1 + (S.mod.sv || 0) / 100), 8, 135);
+    * (1 + (S.mod.sv || 0) / 100), 8, 135) * (S.bodyPhysiology?.stroke ?? 1);
 }
 
 const IABP_NO_EFFECT = Object.freeze({ synchronized: false, assistedFraction: 0, strokeVolumeGain: 0,
@@ -4369,8 +4563,8 @@ const IABP_NO_EFFECT = Object.freeze({ synchronized: false, assistedFraction: 0,
 function iabpEffects(S) {
   if (!ADVANCED.active(S, 'iabp') || !hasPulse(S) || !(S.hr > 0 && S.sv > 0)) return IABP_NO_EFFECT;
   // 反搏幅度依赖可用于排血的循环容量、自主搏量及舒张期长度。
-  const volume = clamp((S.vol - 1.8) / 2.4, 0, 1);
-  const pulsatility = clamp(S.sv / 45, 0, 1);
+  const volume = clamp((S.vol / (S.bodyPhysiology?.volume ?? 1) - 1.8) / 2.4, 0, 1);
+  const pulsatility = clamp(S.sv / (45 * (S.bodyPhysiology?.stroke ?? 1)), 0, 1);
   const diastolicTime = clamp((60 / S.hr - 0.30) / 0.40, 0.10, 1);
   const augmentation = volume * pulsatility * diastolicTime;
   // 球囊放气降低左心射血面对的后负荷，收缩储备不足时卸载收益更明显。
@@ -4397,8 +4591,8 @@ function pulmonaryFlow(S, vaFlow) {
   if (hasPulse(S)) return nativeCardiacOutput(S);
   // Once VA-ECMO supplies adequate flow, chest compressions no longer add effective flow.
   const compressionQuality = clamp((S.mapBoost || 0) / 25, 0, 1);
-  const preload = clamp((S.vol - 1.5) / 2.5, 0.15, 1);
-  return 1.8 * compressionQuality * preload * clamp(1 - vaFlow / ECPR_FLOW, 0, 1);
+  const preload = clamp((S.vol / (S.bodyPhysiology?.volume ?? 1) - 1.5) / 2.5, 0.15, 1);
+  return 1.8 * (S.bodyPhysiology?.flow ?? 1) * compressionQuality * preload * clamp(1 - vaFlow / ECPR_FLOW, 0, 1);
 }
 
 function cardiacOutput(S) {
@@ -4416,7 +4610,7 @@ function ecmoGasExchangeFraction(S) {
 
 function computeMap(S) {
   const co = cardiacOutput(S);
-  const map = co * S.svr + (hasPulse(S) ? S.cvp : 0);
+  const map = (co / (S.bodyPhysiology?.flow ?? 1) * S.svr + (hasPulse(S) ? S.cvp : 0)) * (S.bodyPhysiology?.pressure ?? 1);
   return clamp(map, 0, 220);
 }
 
@@ -4494,7 +4688,7 @@ function deathUnderlyingCause(S, mechanism) {
   }
   if (S.tamponade > 0.35) return '心脏压塞';
   if ((S.infection || 0) > 0.5 && S.map < 45) return '感染性休克';
-  if (S.vol < 3.2) return S.bleedRate > 0 && !S.bleedStopped ? '失血性休克' : '低血容量性休克';
+  if (S.vol < 3.2 * (S.bodyPhysiology?.volume ?? 1)) return S.bleedRate > 0 && !S.bleedStopped ? '失血性休克' : '低血容量性休克';
   if (S.hepatotox >= 0.95 && S.coag < 0.35 && S.map < 45) return '暴发性肝衰竭';
   if (obstructivePulmonaryEmbolism(S) && (mechanism === 'shock' || S.map < 45)) return '急性肺栓塞';
   if (S.map < 45) {
@@ -4508,8 +4702,8 @@ function deathUnderlyingCause(S, mechanism) {
 }
 
 function arrestPerfusionDeficit(S) {
-  const pressureDeficit = 1 - S.map / 45;
-  const oxygenDeficit = 1 - S.do2 / (0.80 * Math.max(120, S.do2Crit));
+  const pressureDeficit = 1 - S.map / (45 * (S.bodyPhysiology?.pressure ?? 1));
+  const oxygenDeficit = 1 - S.do2 / (0.80 * Math.max(120 * (S.bodyPhysiology?.flow ?? 1), S.do2Crit));
   return clamp(Math.max(pressureDeficit, oxygenDeficit), 0, 1);
 }
 
@@ -4529,13 +4723,14 @@ function advanceCriticalCondition(S, dtSec) {
   const ins = S.insult;
   const dtMin = dtSec / 60;
   const inArrest = isArrest(S);
-  const criticalDelivery = Math.max(120, S.do2Crit);
+  const criticalDelivery = Math.max(120 * (S.bodyPhysiology?.flow ?? 1), S.do2Crit);
+  const perfusionPressure = S.map / (S.bodyPhysiology?.pressure ?? 1);
   const rates = {
     hypox: S.co > 0 ? Math.max(0, 0.85 - S.sao2) : 0,
     dysoxia: Math.max(0, 1 - S.do2 / criticalDelivery) + Math.pow(S.coHb || 0, 2) * 1.2,
     acid: Math.max(0, 6.98 - S.ph),
     hypercapnia: clamp((S.paco2 - 60) / 30, 0, 2),
-    shock: inArrest ? 0 : clamp((68 - S.map) / 12, 0, 2.5),
+    shock: inArrest ? 0 : clamp((68 - perfusionPressure) / 12, 0, 2.5),
     hyperthermia: Math.max(0, S.temp - 40.2),
     hypogly: Math.max(0, 2.2 - S.glu),
     icp: Math.max(0, (S.icp || 0) - 0.55),
@@ -4548,7 +4743,7 @@ function advanceCriticalCondition(S, dtSec) {
   S._monitoredHypox = ins.hypox;
   S._monitoredIcp = ins.icp;
 
-  if (!inArrest && S.map < 30) S.severeHypotensionSince ??= S.t;
+  if (!inArrest && perfusionPressure < 30) S.severeHypotensionSince ??= S.t;
   else S.severeHypotensionSince = null;
   if (!inArrest && S.co > 0 && S.sao2 < 0.60) S.severeHypoxemiaSince ??= S.t;
   else S.severeHypoxemiaSince = null;
@@ -4565,7 +4760,7 @@ function advanceCriticalCondition(S, dtSec) {
   const supportedArrestIcp = arrestPerfusionAdequate && ADVANCED.active(S, 'vaEcmo') &&
     ins.icp >= CRITICAL_ICP_EXPOSURE && (S.icp >= 1.65 || courses.icp?.deadline != null);
   const terminalPhysiology = {
-    shock: S.map < 45,
+    shock: perfusionPressure < 45,
     dysoxia: S.do2 < 0.65 * criticalDelivery,
     hypox: S.co > 0 && S.sao2 < 0.75,
     icp: severeIcp && (inArrest ? supportedArrestIcp : S.gcs === 3 && S.spontaneousRr <= 5),
@@ -4672,7 +4867,7 @@ function triggerTerminalPea(S, mechanism, underlyingCause) {
 
 function terminalCirculatoryMechanism(S, mechanism) {
   if (hasAmnioticFluidEmbolism(S) && (mechanism === 'shock' || mechanism === 'dysoxia')) {
-    if (S.afeBloodLoss >= 0.5 && S.vol < 3.2) return '失血性休克（产后出血）';
+    if (S.afeBloodLoss >= 0.5 && S.vol < 3.2 * (S.bodyPhysiology?.volume ?? 1)) return '失血性休克（产后出血）';
     if (S.afePulmonaryLoad >= 0.5 && S.map < 45) return '急性右心循环衰竭（持续严重低灌注）';
   }
   return TERMINAL_CONDITIONS[mechanism];
@@ -4744,7 +4939,7 @@ function finishDefibrillation(S) {
     S.asystoleInsult = 0;
     S.roscMin = 0;
     applyArrestPhysiology(S);
-    if (S.criticalCourses?.shock?.deadline != null && S.vol < 3.2 && S.bleedRate > 0 && !S.bleedStopped) {
+    if (S.criticalCourses?.shock?.deadline != null && S.vol < 3.2 * (S.bodyPhysiology?.volume ?? 1) && S.bleedRate > 0 && !S.bleedStopped) {
       S.arrestUnderlyingCause = '失血性休克';
     }
     S.arrestMechanism ??= '自主每搏输出严重不足';
@@ -4923,7 +5118,7 @@ function bp(S) {
   }
   const { assistedFraction, strokeVolumeGain, systolicUnloading } = iabpEffects(S);
   const sv = S.sv + assistedFraction * strokeVolumeGain;
-  const pp = clamp(34 * (sv / 70) * (17 / Math.max(8, S.svr)), 15, 62);
+  const pp = clamp(34 * (sv / (70 * (S.bodyPhysiology?.stroke ?? 1))) * (17 / Math.max(8, S.svr)), 15, 62);
   const unloading = assistedFraction * systolicUnloading;
   return { sys: Math.round(map + pp * 2 / 3 - unloading),
     dia: Math.round(map - pp / 3 - 0.25 * unloading), map: Math.round(map) };
@@ -5091,8 +5286,9 @@ function assessCirculationObservation(S, pressure) {
       reason: `${names}仍在起效，预计 ${observationTime(remainingSeconds)}后药效消退，再观察循环稳定 ${minutes} 分钟` };
   }
   if (!circulationStable(S, pressure)) {
+    const { systolicMin, mapMin } = patientVitalRanges(S);
     return { phase: 'unstable', remainingSeconds: CIRCULATION_OBSERVATION,
-      reason: `撤除循环支持后，需有自主循环、收缩压 ≥${CIRCULATION_MIN_SYSTOLIC} mmHg 且平均动脉压 ≥${CIRCULATION_MIN_MAP} mmHg。当前 ${pressure.sys}/${pressure.dia} mmHg，平均动脉压 ${pressure.map} mmHg，达标后重新观察 ${minutes} 分钟` };
+      reason: `撤除循环支持后，需有自主循环、收缩压 ≥${systolicMin} mmHg 且平均动脉压 ≥${mapMin} mmHg。当前 ${pressure.sys}/${pressure.dia} mmHg，平均动脉压 ${pressure.map} mmHg，达标后重新观察 ${minutes} 分钟` };
   }
   // 0.2 秒的模拟步长可能在观察窗口的边界留下舍入误差。
   const elapsed = Math.max(0, S.t - (S.circulationStableSince ?? S.t));
@@ -5165,15 +5361,19 @@ function dischargeCheck(S) {
   for (const reason of ADVANCED.dischargeBlockers(S)) add(reason, true);
   if (PE_INTERVENTION.active(S)) add('肺动脉导管取栓进行中', true);
   if (S.rhythm !== 'sinus' && !CARDIAC_EMERGENCIES?.hasControlledRhythm(S)) add('心律异常', true);
-  if (b.sys < CIRCULATION_MIN_SYSTOLIC) add(`收缩压 ${b.sys}`, b.sys < 80 || b.map < CIRCULATION_MIN_MAP);
-  if (S.varicealBleed && b.sys >= CIRCULATION_MIN_SYSTOLIC && b.map < CIRCULATION_MIN_MAP) {
-    add(`平均动脉压 ${b.map} mmHg，目标 ≥${CIRCULATION_MIN_MAP} mmHg`, true);
+  const { systolicMin, mapMin, hrMin, hrMax, rrMin, rrMax } = patientVitalRanges(S);
+  if (b.sys < systolicMin) add(`收缩压 ${b.sys}`, b.sys < systolicMin - 10 || b.map < mapMin);
+  if ((S.varicealBleed || S.bodyPhysiology?.pediatric) && b.sys >= systolicMin && b.map < mapMin) {
+    add(`平均动脉压 ${b.map} mmHg，目标 ≥${mapMin} mmHg`, true);
   }
-  const minHr = S.cas?.minDischargeHR ?? 50;
-  const heartRateTarget = `${minHr}–119 次/分`;
+  const heartRateTarget = `${hrMin}–${hrMax} 次/分`;
   const hr = Math.round(S.hr);
   if (!Number.isFinite(S.hr)) bad.push('需复测心率');
-  else if (hr < minHr || hr >= 120) add(`心率 ${hr} 次/分，出院目标 ${heartRateTarget}`, hr < 45 || hr > 130);
+  else if (hr < hrMin || hr > hrMax) add(`心率 ${hr} 次/分，出院目标 ${heartRateTarget}`,
+    S.bodyPhysiology?.pediatric ? hr < hrMin - 10 || hr > hrMax + 10 : hr < 45 || hr > 130);
+  if (S.bodyPhysiology?.pediatric && !S.vent && (Math.round(S.rr) < rrMin || Math.round(S.rr) > rrMax)) {
+    add(`呼吸 ${Math.round(S.rr)} 次/分，出院目标 ${rrMin}–${rrMax} 次/分`, S.rr < rrMin - 5 || S.rr > rrMax + 8);
+  }
   if (!Number.isFinite(S.spo2) || isArrest(S)) bad.push('需确认室内空气下 SpO₂ ≥94%');
   else if (S.spo2 < 94) add(`SpO₂ ${S.spo2.toFixed(1)}%，出院目标为室内空气下 ≥94%`, S.spo2 < 90);
   if (S.vent) add('仍需机械通气', true);
@@ -5194,7 +5394,7 @@ function dischargeCheck(S) {
   if (pumpRate(S, 'esmolol') > 0) add('仍在持续静脉泵入艾司洛尔，需评估停泵后的心率和血压', true);
   if (circulationObservation?.reason) {
     const { phase, reason } = circulationObservation;
-    add(reason, phase === 'active' || (phase === 'unstable' && b.map < CIRCULATION_MIN_MAP));
+    add(reason, phase === 'active' || (phase === 'unstable' && b.map < mapMin));
   }
   if (circulationObservation?.phase === 'observing') {
     observationDeadlines.push((S.circulationStableSince ?? S.t) + CIRCULATION_OBSERVATION);
@@ -5791,9 +5991,9 @@ function finalScore(S) {
 }
 
 const API = {
-  MENTOR_DEDUCTION_POINTS, hasPulse, isArrest, arrestPerfusionInadequate, arrestSupportPrompt, DEFIB_ENERGIES, setDefibEnergy, defibChargeSeconds, defibChargeStart, defibChargeRemaining,
-  setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot,
-              medicationOrder, orderMedication, accessState, accessOptions, startAccess, accessRemaining,
+  MENTOR_DEDUCTION_POINTS, hasPulse, isArrest, arrestPerfusionInadequate, arrestSupportPrompt, DEFIB_ENERGIES, defibEnergies, setDefibEnergy, defibChargeSeconds, defibChargeStart, defibChargeRemaining,
+  setIdentity(p) { IDENTITY = p || null; }, CASES, DRUGS, ACTIONS, TESTS, DELIVERY_DURATION, create, restorePatient, tick, give, acetaminophenExposure, setEnv, finalScore, scoreBreakdown, bp, snapshot, patientVitalRanges,
+              medicationOrder, medicationDoseGuide, orderMedication, accessState, accessOptions, startAccess, accessRemaining,
               REALISM_BONUS, ventilatorSettings, setVentilatorSettings, setVentilatorFlow, oxygenSettings, setOxygenFlow,
               ADVANCED_DEVICES: ADVANCED.DEVICES, advancedDevice, advancedDeviceAction, advancedDeviceReadings, ttmStartBlocker, vaEcmoReadings, iabpStartBlocker,
               tpeStartBlocker: ADVANCED.tpeStartBlocker, tpeResumeBlocker, dialysisStartBlocker, stopDialysis,

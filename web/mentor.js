@@ -151,11 +151,11 @@ const RULES = {
     { id:'d50', when: S => S.glu < 4,
       c:'低血糖已经影响意识',
       d:'立即补糖',
-      s:'50% 葡萄糖 25 mL 静推，随后持续输注' },
+      s:'50% 葡萄糖 25 mL 静推，随后持续输注', child:'选 10% 葡萄糖缓慢静注，按本床用量给药并复测指尖血糖' },
     { id:'brain', when: S => S.gcs <= 10,
       c:'意识障碍提示低血糖脑病',
       d:'先推糖，再找原因',
-      s:'50% 葡萄糖 25 mL 静推，之后 10% 葡萄糖维持' },
+      s:'50% 葡萄糖 25 mL 静推，之后 10% 葡萄糖维持', child:'用 10% 葡萄糖纠正低血糖，再复查血糖和意识' },
   ],
 
   /* ===== 新增病理的提示规则 ===== */
@@ -192,14 +192,15 @@ const RULES = {
 
   seizure: [
     { id:'benzo', when: S => (S.seizure || 0) > 0.2 && !triedSeizureRescue(S),
-      c:'抽搐超过 5 分钟不会自己停', d:'首选苯二氮卓止惊', s:'地西泮 10 mg 缓慢静推（或劳拉西泮 4 mg）' },
+      c:'持续抽搐已超过 5 分钟', d:'首选苯二氮卓止惊', s:'地西泮 10 mg 缓慢静推（或劳拉西泮 4 mg）',
+      child:'已有静脉通路可选劳拉西泮；无通路时可选肌注咪达唑仑。用药后复评抽搐与呼吸' },
     { id:'levetiracetam', when: S => S.seizure > 0.2 && triedSeizureRescue(S) && !active(S, 'levetiracetam'),
       c:'一线止惊后仍有抽搐', d:'考虑加用二线抗癫痫药',
-      s:'左乙拉西坦 2000 mg 静滴 15 分钟，继续监测呼吸和意识' },
+      s:'左乙拉西坦 2000 mg 静滴 15 分钟，继续监测呼吸和意识', child:'查看左乙拉西坦的本床负荷量，静滴期间继续观察呼吸和意识' },
     { id:'oxygen', when: S => S.spo2 < 93 || (S.seizure || 0) > 0.3,
       c:'抽搐时呼吸做功与耗氧都剧增', d:'同时给氧', s:'高流量吸氧，必要时气管插管' },
     { id:'glucose', when: S => S.glu < 4,
-      c:'低血糖也可致抽搐', d:'先查血糖', s:'50% 葡萄糖 25 mL 静推' },
+      c:'低血糖也可致抽搐', d:'先查血糖', s:'50% 葡萄糖 25 mL 静推', child:'证实低血糖时，按本床剂量用 10% 葡萄糖缓慢静注，再复测' },
   ],
 
   stemi: [
@@ -330,19 +331,19 @@ const RULES = {
     { id:'o2', when: S => !(S.chronicPaco2 > 40) && S.spo2 < 92 && !S.o2,
       c:'低氧是当前最紧迫的问题',
       d:'先坐位给氧，把氧储备托住',
-      s:'高流量吸氧 15 L/min' },
+      s:'高流量吸氧 15 L/min', child:'按血氧饱和度调整氧疗，并复评呼吸做功' },
     { id:'beta', when: S => (S.obstruct||0) > 0.35 && !active(S,'salbutamol'),
       c:'气道痉挛还没打开，哮鸣音明显',
       d:'β₂ 激动剂是解痉主力，可以重复',
-      s:'沙丁胺醇 2.5 mg 雾化，20 分钟后可重复' },
+      s:'沙丁胺醇 2.5 mg 雾化，20 分钟后可重复', child:'按本床体重档选择雾化沙丁胺醇，复评喘鸣与呼吸做功' },
     { id:'anti', when: S => (S.obstruct||0) > 0.35 && !active(S,'ipratropium'),
       c:'单用 β₂ 激动剂效果不够',
       d:'联合抗胆碱能药',
-      s:'异丙托溴铵 0.5 mg 雾化' },
+      s:'异丙托溴铵 0.5 mg 雾化', child:'中重度发作可在起始治疗中加用雾化异丙托溴铵' },
     { id:'steroid', when: S => !active(S,'hydrocortisone') && !active(S,'dexamethasone'),
       c:'气道炎症需要时间消退',
       d:'全身激素要早给，别等病情恶化',
-      s:'氢化可的松 100 mg 静推' },
+      s:'氢化可的松 100 mg 静推', child:'能安全吞咽时，可选择本床剂量的口服地塞米松' },
   ],
   op: [
     { id:'atropine', when: S => S.hr < 55 || S.cholinergic > 0.5,
@@ -528,7 +529,7 @@ function hints(S) {
     for (const r of (RULES[k] || [])) {
       let on = false;
       try { on = r.when(S); } catch (e) { on = false; }
-      if (on) list.push(r);
+      if (on) list.push(r.child && S.patient?.age < 18 ? { ...r, s: r.child } : r);
     }
   }
   if (dialysisForPotassium(S) && !(S.dialysisUntil > S.t) && !root.LIFE?.advancedDevice(S, 'crrt')?.active) {

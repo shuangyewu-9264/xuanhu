@@ -18,6 +18,64 @@ function clinicalCase({ genVersion, diff, init, ...spec }) {
 }
 
 {
+  const pediatricIds = ['asthma', 'hypogly', 'seizure'];
+  const protectedIds = new Set(G.MODULES.filter(module => G.minimumDifficulty(module) === 7 ||
+    module.id === 'varicealBleed').map(module => module.id));
+  const reachedAges = new Set();
+  const reachedCases = new Set();
+  const shared = new Set();
+  let count = 0, severeThinness = 0, obesity = 0;
+  for (let seed = 0; seed < 1800; seed++) {
+    const current = G.generate(7, seed);
+    const previous = G.generateVersion(7, seed, 16);
+    if (!current.pediatricAdmission) {
+      assert.deepEqual(current.cases, previous.cases);
+      assert.equal(current.age, previous.age);
+      if (current.age >= 20) {
+        const bmi = current.patient.weight / (current.patient.height / 100) ** 2;
+        if (bmi < 16) severeThinness++;
+        if (bmi >= 30) obesity++;
+      }
+      continue;
+    }
+    count++;
+    assert.ok(!protectedIds.has(previous.cases[0]), '保留成人专科自然抽签');
+    assert.equal(current.cases.length, 1);
+    const [id] = current.cases;
+    assert.ok(pediatricIds.includes(id));
+    assert.equal(current.age, current.patient.age);
+    assert.equal(current.weight, current.patient.weight);
+    assert.equal(current.init.height, current.patient.height);
+    assert.equal(current.traits.length, 0);
+    assert.equal(G.generate(6, seed).pediatricAdmission, undefined);
+    assert.equal(G.generate(7, seed, [id]).pediatricAdmission, undefined);
+    assert.doesNotMatch(JSON.stringify(current.admission), /慢性阻塞性肺疾病|慢性肾病|慢性贫血|吸烟|饮酒|妊娠/);
+    if (id === 'asthma') assert.equal(current.name, '急性哮喘');
+    if (id === 'hypogly') assert.deepEqual(current.comorbidities, ['1 型糖尿病']);
+    if (current.age === 6) assert.ok(current.patient.height < 130 && current.weight < 36);
+    if (current.age === 18) assert.ok(current.patient.height > 150 && current.weight > 30);
+    reachedAges.add(current.age);
+    reachedCases.add(id);
+    const key = `${id}:${current.age === 18 ? 18 : current.age < 12 ? 6 : 12}`;
+    if (shared.has(key)) continue;
+    shared.add(key);
+    const bed = E.create(current);
+    const chart = I.view(bed);
+    if (current.age < 18) assert.ok(chart.sources.some(source => source.id === 'family' && source.available));
+    const rebuilt = SHARE.rebuild(SHARE.parse(SHARE.make(bed)).data, E);
+    assert.equal(rebuilt.cas.pediatricAdmission, true);
+    assert.deepEqual(rebuilt.patient, bed.patient);
+    assert.deepEqual(rebuilt.cas.admission, bed.cas.admission);
+    assert.deepEqual(rebuilt.cas.cases, bed.cas.cases);
+  }
+  assert.ok(count > 130 && count < 250);
+  assert.ok(obesity > 50 && severeThinness > 20);
+  assert.deepEqual(reachedCases, new Set(pediatricIds));
+  assert.deepEqual([...reachedAges].sort((a, b) => a - b), Array.from({ length: 13 }, (_, index) => index + 6));
+  assert.equal(shared.size, 9);
+}
+
+{
   const ids = new Set(['aorticDissection','aorticDissectionB','mtxDelayed','digoxinTox','warfarinBleed',
     'dabigatranBleed','fibrinogenBleed','thyroid','myxedema','tca','atrialFibrillationRvr','avnrt',
     'completeHeartBlock','monomorphicVt','nstemi','inferiorRvMi']);
@@ -150,7 +208,7 @@ for (const seed of [...Array.from({ length: 64 }, (_, index) => index + 1), 915]
   if (sixth.cases.includes('varicealBleed')) {
     assert.deepEqual(sixth.cases, ['varicealBleed']);
     const previous = G.generateVersion(6, seed, 14);
-    assert.deepEqual(clinicalCase(previous), clinicalCase(fifth));
+    assert.deepEqual(clinicalCase(previous), clinicalCase(G.generateVersion(5, seed, 14)));
     assert.ok(!I.view(E.create(sixth)).known.length);
     continue;
   }

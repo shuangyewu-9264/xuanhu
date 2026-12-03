@@ -217,9 +217,15 @@ function consciousnessStatus(gcs) {
   return gcs < 12 ? 'crit' : gcs < 15 ? 'warn' : '';
 }
 
+function childVitalRanges(st) {
+  return st.bodyPhysiology?.pediatric ? E.patientVitalRanges(st) : null;
+}
+
 function organState(id, s) {
-  if (id === 'heart') return E.isArrest(s) || s.map < 65 || s.hr > 120 || s.hr < 45 ? 'crit' :
-    s.rhythm !== 'sinus' || s.hr > 100 ? 'warn' : 'ok';
+  const child = childVitalRanges(S);
+  if (id === 'heart') return E.isArrest(s) || s.map < (child?.mapMin ?? 65) ||
+    s.hr > (child ? child.hrMax + 10 : 120) || s.hr < (child ? child.hrMin - 10 : 45) ? 'crit' :
+    s.rhythm !== 'sinus' || s.hr > (child?.hrMax ?? 100) || (child && s.hr < child.hrMin) ? 'warn' : 'ok';
   if (id === 'lung')  return s.spo2 == null || s.spo2 < 92 ? 'warn' : 'ok';
   if (id === 'kidney')return s.k > 6.5 ? 'crit' : (s.k > 5.5 || s.uo < 0.5 ? 'warn' : 'ok');
   if (id === 'liver') return s.hepato >= 0.75 ? 'crit' : (s.hepato > 0.45 ? 'warn' : 'ok');
@@ -375,6 +381,8 @@ function monitorPressureText(reading) {
 }
 
 function vitalList(S) {
+  const child = childVitalRanges(S);
+  const systolicMin = child?.systolicMin ?? 90;
   const s = E.snapshot(S);
   const sys = s.sys, dia = s.dia;
   const pulsatile = E.hasPulse(S);
@@ -387,10 +395,12 @@ function vitalList(S) {
   const gcs = ed ? gcsSource?.value : s.gcs;
   const suffix = source => source ? (source.reportId ? '（上次）' : '（首测）') : '';
   return [
-    {k:'hr',   n:'心率', v:s.hr,  u:'bpm', st: s.hr > 120 || s.hr < 50 ? 'crit' : (s.hr > 100 ? 'warn' : '')},
-    pulsatile ? {k:'bp', n:'血压', v:`${sys}|${dia}`, u:'', st: sys < 90 ? 'crit' : (sys < 100 ? 'warn' : '')}
+    {k:'hr',   n:'心率', v:s.hr,  u:'bpm', st: s.hr > (child ? child.hrMax + 10 : 120) || s.hr < (child ? child.hrMin - 10 : 50) ? 'crit' :
+      (s.hr > (child?.hrMax ?? 100) || (child && s.hr < child.hrMin) ? 'warn' : '')},
+    pulsatile ? {k:'bp', n:'血压', v:`${sys}|${dia}`, u:'', st: sys < systolicMin ? 'crit' : (sys < systolicMin + 10 ? 'warn' : '')}
       : {k:'bp', n:'平均动脉压', v:s.map, u:'mmHg', st: lowPerfusion ? 'crit' : ''},
-    {k:'rr',   n:s.vent ? '机械通气' : '呼吸', v:s.rr, u:'rpm', st: s.rr < 8 ? 'crit' : (s.rr > 24 ? 'warn' : '')},
+    {k:'rr',   n:s.vent ? '机械通气' : '呼吸', v:s.rr, u:'rpm', st: s.rr < 8 ? 'crit' :
+      (s.rr > (child?.rrMax ?? 24) || (child && s.rr < child.rrMin) ? 'warn' : '')},
     {k:'spo2', n:'血氧', v:s.spo2 ?? '无信号', u:s.spo2 == null ? '' : '%',
      st: s.spo2 == null || s.spo2 < 92 ? 'crit' : (s.spo2 < 95 ? 'warn' : '')},
     {k:'temp', n:'体温' + suffix(tempSource), v:temp ?? (ed ? '待查' : '未测'), u:temp == null ? '' : '℃',
@@ -493,7 +503,7 @@ function renderStates() {
   }
   if (PE_INTERVENTION.active(S)) out.push('肺动脉导管取栓中');
   if (s.spo2 != null && s.spo2 < 92) out.push('低氧血症');
-  if (pulsatile && s.sys < 90) out.push('低血压');
+  if (pulsatile && s.sys < E.patientVitalRanges(S).systolicMin) out.push('低血压');
   if (!pulsatile && E.arrestPerfusionInadequate(S)) out.push('灌注不足');
   if (ed) {
     if (S.bleedingSites?.trauma > 0) out.push('可见活动性外出血');
@@ -686,6 +696,14 @@ function drugPaymentText(drug) {
   return [drug.imported && '进口', FINANCE.coverageLabel(drug.coverage)].filter(Boolean).join(' · ');
 }
 
+function defaultMedicationRoute(patient, item) {
+  const routes = item.routes || [];
+  if (routes.length < 2 || patient.patient.age >= 18) return routes[0];
+  const choices = routes.map(route => ({ route, guide: E.medicationDoseGuide(patient, item.id, route.r) }));
+  return (choices.find(choice => choice.guide?.preferred && !choice.guide.unavailableReason)
+    || choices.find(choice => !choice.guide?.unavailableReason))?.route || routes[0];
+}
+
 function openDrugSheet({ tab = 'all', query = '', expanded = new Set(), scrollTop = 0, focusRow } = {}) {
   const SUB = window.SUBSTANCES;
   const patient = S;
@@ -713,15 +731,20 @@ function openDrugSheet({ tab = 'all', query = '', expanded = new Set(), scrollTo
     return escapeHtml(name) + (aliases.length ? `<small>（${escapeHtml(aliases.join('/'))}）</small>` : '');
   };
   const row = it => {
-    const pump = it.routes?.[0]?.pumpHalfLife;
+    const rt = defaultMedicationRoute(patient, it);
+    const guide = E.medicationDoseGuide(patient, it.id, rt?.r || it.route);
+    const pump = rt?.pumpHalfLife;
     const rate = pump ? E.pumpRate(patient, it.id) : 0;
-    const dose = rate || it.dose;
-    const amount = pump ? `${rate ? '当前' : '默认'} ${dose} ${it.unit}` : `${dose}${it.unit}`;
+    const dose = rate || guide?.referenceDose || rt?.d || it.dose;
+    const unit = rt?.unit || it.unit;
+    const amount = guide?.unavailableReason ? '查看适用条件'
+      : guide?.adultCatalogDose && !rate ? '成人目录量'
+      : pump ? `${rate ? '当前' : '默认'} ${dose} ${unit}` : `${dose}${unit}`;
     const price = money(E.drugPrice(it, dose, patient.patient)) + (pump ? '/小时' : '');
     const payment = drugPaymentText(it);
     return `<button type="button" class="drow" data-id="${escapeHtml(it.id)}">
       <span class="nm">${drugName(it.n)}${it.note ? ' <small>· ' + escapeHtml(it.note) + '</small>' : ''}</span>
-      <span class="tag">${escapeHtml(it.route)}${it.routes?.length > 1 ? ' 等' + it.routes.length + ' 途径' : ''}${payment ? '<br>' + payment : ''}</span>
+      <span class="tag">${escapeHtml(rt?.r || it.route)}${it.routes?.length > 1 ? ' 等' + it.routes.length + ' 途径' : ''}${payment ? '<br>' + payment : ''}</span>
       <span class="amt">${escapeHtml(amount)}<br>${price}</span></button>`;
   };
   const section = (name, items) => `<details data-section="${escapeHtml(name)}"${expanded.has(name) ? ' open' : ''}>
@@ -1262,30 +1285,37 @@ function refreshDrugAccess(patient, button) {
 function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', returnAfterApply = false, initialRoute } = {}) {
   const routes = (it.routes && it.routes.length) ? it.routes : [{ r: it.route, d: it.dose, on: it.onset, du: it.dur }];
   const pausedPumpRate = () => patient.pumps?.[it.id]?.pausedRate || 0;
-  const routeDose = rt => (rt.pumpHalfLife && (E.pumpRate(patient, it.id) || pausedPumpRate())) || rt.d;
-  let ri = Math.max(0, routes.findIndex(rt => rt.r === initialRoute));
+  const routeDose = rt => (rt.pumpHalfLife && (E.pumpRate(patient, it.id) || pausedPumpRate()))
+    || E.medicationDoseGuide(patient, it.id, rt.r)?.referenceDose || rt.d;
+  const preferredRoute = initialRoute || defaultMedicationRoute(patient, it)?.r;
+  let ri = Math.max(0, routes.findIndex(rt => rt.r === preferredRoute));
   let dose = routeDose(routes[ri]);
-  const fmt = v => (Math.round(v * 100) / 100).toString();
+  const fmt = v => Number(v.toFixed(4)).toString();
 
   const render = () => {
     if (!isCurrentPatient(patient)) return;
     const rt = routes[ri];
+    const guide = E.medicationDoseGuide(patient, it.id, rt.r, dose);
+    const reference = guide?.referenceDose || rt.d;
+    const unavailable = guide?.unavailableReason;
     $('#sheetTitle').dataset.view = 'drug-config';
     const infusion = window.SUBSTANCES.infusionMinutesFor(rt, dose);
     const pump = rt.pumpHalfLife;
     const unit = rt.unit || it.unit;
-    const minimum = rt.pumpStep ?? 0.01;
-    const precision = String(minimum).split('.')[1]?.length ?? 0;
+    const minimum = rt.pumpStep ?? guide?.minDose ?? 0.01;
+    const precision = Math.max(rt.pumpStep ? 0 : 2, String(minimum).split('.')[1]?.length ?? 0);
     const roundDose = value => +value.toFixed(precision);
     const currentRate = pump ? E.pumpRate(patient, it.id) : 0;
     const pausedRate = pump ? pausedPumpRate() : 0;
     const sameRate = pump && currentRate === dose;
     const order = pump ? (sameRate ? '维持当前泵速' : E.pumpOrder(it.n, currentRate ? 'adjust' : pausedRate ? 'resume' : 'start', dose, unit))
       : infusion ? `开始${rt.r} ${it.n}（${E.infusionDetails(dose, unit, infusion)}）`
-        : `给予 ${it.n} ${fmt(dose)}${unit}${it.id === 'ketamine' ? '（共 ' + fmt(dose * patient.patient.weight) + ' mg）' : ''}`;
-    const hi = rt.maxDose ?? it.doseRange?.[1] ?? rt.d * 10;
-    const over = dose > (rt.maxDose ?? rt.d * 2.5), under = dose < rt.d * 0.4;
+        : `给予 ${it.n} ${fmt(dose)}${unit}${guide?.weightKg && guide.totalUnit !== unit ? '（共 ' + fmt(guide.total) + ' ' + guide.totalUnit + '）' : ''}`;
+    const limit = guide?.maxDose ?? rt.maxDose;
+    const hi = limit ?? it.doseRange?.[1] ?? reference * 10;
+    const over = dose > (limit ?? reference * 2.5), under = dose < reference * 0.4;
     const doseLabel = pump ? '泵速' : '剂量';
+    const referenceLabel = guide?.adultCatalogDose ? '成人目录量' : '常规';
     const price = E.drugPrice(it, dose, patient.patient);
     const quote = pump ? '按此泵速每小时' : '本次';
     const feeLabel = it.kind === 'food' ? '饮食费' : it.cls === '血液成分' || rt.r === '输血' ? '血液成分费用'
@@ -1304,7 +1334,7 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
             ${routes.map((x, i) => `<button type="button" class="pill" data-ri="${i}" aria-pressed="${i === ri}" style="cursor:pointer;${i === ri ? 'background:var(--accent-soft);color:var(--accent);font-weight:700' : ''}">${x.r}</button>`).join('')}
           </div>` : ''}
         ${pump ? `<div class="sec">${rt.r} · ${currentRate ? `当前泵速 ${currentRate} ${unit}` : pausedRate ? `已暂停 · 暂停前 ${pausedRate} ${unit}` : '未泵入'}</div>` : ''}
-        <div class="sec">${pump ? (currentRate ? '调整泵速' : pausedRate ? '恢复泵速' : '起始泵速') : infusion ? '输注总量' : '剂量'}</div>
+        <div class="sec">${pump ? (currentRate ? '调整泵速' : pausedRate ? '恢复泵速' : '起始泵速') : infusion ? '输注总量' : '剂量'}${guide?.adultCatalogDose ? ' · 儿科参考量待补' : ''}</div>
         <div style="display:flex;align-items:center;gap:10px;padding:6px 0 10px">
           <button id="dMinus" class="pill" style="width:46px;height:46px;font-size:22px;cursor:pointer">−</button>
           <div style="flex:1;text-align:center">
@@ -1314,13 +1344,16 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
           <button id="dPlus" class="pill" ${dose >= hi ? 'disabled' : ''} style="width:46px;height:46px;font-size:22px;cursor:pointer">+</button>
         </div>
         <div style="display:flex;gap:6px;justify-content:center;padding-bottom:10px">
-          ${[0.5, 1, 2, 5].filter(f => !rt.maxDose || rt.d * f <= hi).map(f => `<button type="button" class="pill" data-mul="${f}" style="cursor:pointer;${Math.abs(dose - rt.d * f) < 1e-6 ? 'font-weight:700;color:var(--accent)' : ''}">${f === 1 ? '常规' : f + '×'}</button>`).join('')}
+          ${[0.5, 1, 2, 5].filter(f => !limit || reference * f <= hi).map(f => `<button type="button" class="pill" data-mul="${f}" style="cursor:pointer;${Math.abs(dose - reference * f) < 1e-6 ? 'font-weight:700;color:var(--accent)' : ''}">${f === 1 ? referenceLabel : f + '×'}</button>`).join('')}
         </div>
         ${warn ? `<div class="note" style="margin-bottom:10px;color:var(--accent);background:var(--danger-bg)">${warn}</div>` : ''}
         <div class="note" style="margin-bottom:12px;font-size:11.5px">
+          ${guide?.weightKg && !unavailable ? `<span data-weight-dose>${escapeHtml(guide.weightBasis || '体重')} ${fmt(guide.weightKg)} kg${guide.perKg != null ? ' · 参考 ' + fmt(guide.perKg) + ' ' + escapeHtml(guide.perKgUnit) : ''} · 本次${pump ? '泵速' : '总量'} ${fmt(guide.total)} ${escapeHtml(guide.totalUnit)}</span><br>` : ''}
+          ${guide?.indication ? escapeHtml(guide.indication) + '<br>' : ''}
+          ${unavailable ? escapeHtml(unavailable) + '<br>' : ''}
           ${quote}${feeLabel} ${money(price)}${selfPay == null ? '' : ' · 预计新增自付 ' + money(selfPay)}<br>
           ${payment ? '游戏支付 · ' + payment + '<br>' : ''}
-          ${rt.maxDose ? `本方案${doseLabel}上限 ${rt.maxDose} ${unit}<br>` : ''}
+          ${limit ? `本方案${doseLabel}上限 ${fmt(limit)} ${unit}${guide?.maxTotalDose != null && guide.totalUnit !== unit ? '（合 ' + fmt(guide.maxTotalDose) + ' ' + escapeHtml(guide.totalUnit) + '）' : ''}<br>` : ''}
           ${infusion ? `${rt.r} · 输注时长 ${infusion} 分钟<br>` : ''}
           ${pump ? `持续至手动停泵 · 模拟血药浓度半衰期约 ${pump} 分钟`
             : infusion && (it.cls === '扩容' || it.cls === '血液成分') ? '按实际已输量逐步生效'
@@ -1331,7 +1364,7 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
         </div>
         ${it.skinTest ? `<div class="note"><button type="button" class="pill" data-skin-test="${it.skinTest}">青霉素皮试</button>
           <p id="skinTestStatus" role="status"></p></div>` : ''}
-        <button id="dGo" class="pill" ${sameRate ? 'disabled' : ''} style="width:100%;padding:14px;font-size:16px;font-weight:700;cursor:${sameRate ? 'default' : 'pointer'};background:${over ? 'var(--danger-bg)' : 'var(--card)'}">
+        <button id="dGo" class="pill" ${sameRate || unavailable ? 'disabled' : ''} style="width:100%;padding:14px;font-size:16px;font-weight:700;cursor:${sameRate || unavailable ? 'default' : 'pointer'};background:${over ? 'var(--danger-bg)' : 'var(--card)'}">
           ${order}
         </button>
         ${currentRate && rt.pumpPause ? '<button type="button" id="dPause" class="pill" style="width:100%;margin-top:8px;padding:14px;font-size:16px;font-weight:700;cursor:pointer">暂停泵入</button>' : ''}
@@ -1355,9 +1388,9 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
       el.addEventListener('click', () => { ri = +el.dataset.ri; dose = routeDose(routes[ri]); render(); });
     });
     $('#sheetList').querySelectorAll('[data-mul]').forEach(el => {
-      el.addEventListener('click', () => { dose = Math.max(minimum, roundDose(rt.d * +el.dataset.mul)); render(); });
+      el.addEventListener('click', () => { dose = Math.min(hi, Math.max(minimum, roundDose(reference * +el.dataset.mul))); render(); });
     });
-    const step = rt.pumpStep ?? Math.max(minimum, roundDose(rt.d / 4));
+    const step = rt.pumpStep ?? Math.max(minimum, roundDose(reference / 4));
     const mi = $('#sheetList').querySelector('#dMinus'), pl = $('#sheetList').querySelector('#dPlus');
     if (mi) mi.addEventListener('click', () => { dose = Math.max(Math.min(dose, minimum), roundDose(dose - step)); render(); });
     if (pl) pl.addEventListener('click', () => { dose = Math.min(hi, roundDose(dose + step)); render(); });
@@ -1389,7 +1422,7 @@ function openGiveConfig(it, patient, back, { backLabel = '返回药物列表', r
       if (returnAfterApply) back();
     };
     const giveButton = $('#dGo');
-    if (E.medicationOrder(it.id, dose, rt.r)?.vascular) {
+    if (!unavailable && E.medicationOrder(it.id, dose, rt.r)?.vascular) {
       giveButton.dataset.orderLabel = order;
       giveButton.dataset.sameRate = String(!!sameRate);
       refreshDrugAccess(patient, giveButton);
@@ -2001,7 +2034,7 @@ function actionRows(patient) {
 }
 
 function openDefib(patient, action) {
-  const energies = E.DEFIB_ENERGIES;
+  const energies = E.defibEnergies(patient.patient);
   const energyRows = energies.map(joules => ({
     n: `${joules} J`, tag: '', amt: `${E.defibChargeSeconds(joules)} 秒`,
     run: () => {
@@ -2011,7 +2044,8 @@ function openDefib(patient, action) {
     },
   }));
   openSheet(action.name, `${patient.patient.name} · 非同步`, [
-    { sec: '除颤能量 · 充电时间（模拟秒）' },
+    { sec: energies === E.DEFIB_ENERGIES ? '除颤能量 · 充电时间（模拟秒）' :
+      `已按体重 ${patient.patient.weight} kg 换算 · 首次 2 J/kg，后续 4 J/kg，本机最高 200 J` },
     ...energyRows,
     { sec: '<span id="defibStatus"><span id="defibStage" role="status"></span><span id="defibTime" role="timer"></span></span>' },
     { n: '放电', tag: '', amt: action.cost ? money(action.cost) : '—', run: () => {
@@ -2956,7 +2990,7 @@ function emergencyReassessment(patient, id) {
   switch (id) {
     case 'shock':
     case 'dysoxia':
-      if (vitals.sys < 90) return '低血压 · 收缩压 ' + vitals.sys + ' mmHg';
+      if (vitals.sys < E.patientVitalRanges(patient).systolicMin) return '低血压 · 收缩压 ' + vitals.sys + ' mmHg';
       return '复查末梢灌注与血压';
     case 'hypox':
       if (vitals.spo2 == null) return '脉氧无信号 · 核实呼吸与循环';
@@ -2993,8 +3027,9 @@ function bedEmergencyLabel(patient) {
   const s = E.snapshot(patient);
   let finding = '';
   if (condition.id === 'shock' || condition.id === 'dysoxia') {
-    if (s.sys < 90) finding = '低血压 · 收缩压 ' + s.sys + ' mmHg';
-    else if (s.map < 65) finding = '平均动脉压偏低 · MAP ' + s.map + ' mmHg';
+    const range = E.patientVitalRanges(patient);
+    if (s.sys < range.systolicMin) finding = '低血压 · 收缩压 ' + s.sys + ' mmHg';
+    else if (s.map < range.mapMin) finding = '平均动脉压偏低 · MAP ' + s.map + ' mmHg';
   } else if (condition.id === 'hypox') {
     if (s.spo2 == null) finding = '脉氧无信号';
     else if (s.spo2 < 92) finding = '低氧 · SpO₂ ' + s.spo2 + '%';
@@ -3363,10 +3398,11 @@ function edAttentionReason(st) {
   if (!E.isArrest(st) && outstandingHematemesis(st)) return '止血后再次呕血';
   const s = E.snapshot(st);
   if (E.isArrest(st)) return LIFE_ECG.rhythmLabel(st);
-  if (s.sys < 70 || s.map < 65) return '血压过低';
+  const child = childVitalRanges(st);
+  if (s.sys < (child?.systolicMin ?? 70) || s.map < (child?.mapMin ?? 65)) return '血压过低';
   if (s.spo2 != null && s.spo2 < 90) return '血氧过低';
-  if (s.hr > 130 || s.hr < 45) return '心率异常';
-  if (s.rr < 10 || s.rr > 30) return '呼吸频率异常';
+  if (s.hr > (child ? child.hrMax + 10 : 130) || s.hr < (child ? child.hrMin - 10 : 45)) return '心率异常';
+  if (s.rr < (child?.rrMin ?? 10) || s.rr > (child?.rrMax ?? 30)) return '呼吸频率异常';
   if (E.convulsionSigns(st)) return '可见抽搐';
   if (st.visibleDIC) return '多处弥漫性渗血';
   if (E.afeVisibleBleeding(st)) return '产垫出血增多';
@@ -4039,7 +4075,8 @@ function archiveCase(st, wardCount) {
     计分明细: breakdown,
     病史复盘: INTAKE.debrief(st),
     检查报告: E.reports(st),
-    入院记录: { chief: chart.chief, topics: chart.topics, known: chart.known, inquiries: chart.inquiries, vitals: st.admissionVitals },
+    入院记录: { chief: chart.chief, topics: chart.topics, known: chart.known, inquiries: chart.inquiries,
+      body: patientMeasurements(st), vitals: st.admissionVitals },
     操作日志: buildTimeline(st),
     设置: settings,
   };
@@ -4455,7 +4492,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.4';
+const APP_VERSION = '1.62.5';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5187,8 +5224,20 @@ function evidenceText(item) {
   return escapeHtml(timing + item.text) + ` <small>（${escapeHtml(item.sourceLabel)} · ${caseTime(item.obtainedAt)} 记录）</small>`;
 }
 
+function patientMeasurements(st) {
+  const p = st.patient;
+  if (!(p?.weight > 0 && p.height > 0)) return '';
+  const category = window.TRAITS?.bodyCategory(p);
+  const labels = { severeThinness: '明显消瘦', underweight: '偏瘦', overweight: '超重',
+    obesity: '肥胖', severeObesity: '重度肥胖' };
+  const body = labels[category];
+  const reference = p.age < 20 && body ? '（按年龄及性别评估）' : '';
+  return `${p.age} 岁 · ${p.height} cm · ${p.weight} kg${body ? ' · ' + body + reference : ''}`;
+}
+
 function admissionChartRows(chart, v) {
   const rows = [['主诉／来诊原因', escapeHtml(chart.chief.text)], ['陈述来源', escapeHtml(chart.chief.sourceLabel)]];
+  if (chart.body) rows.push(['年龄与体格', escapeHtml(chart.body)]);
   for (const topic of chart.topics) {
     const notes = chart.known.filter(item => item.section === topic.id);
     const entries = notes.map(evidenceText);
@@ -5208,7 +5257,7 @@ function admissionChartRows(chart, v) {
 
 function openAdmission() {
   if (!isCurrentPatient(S)) return;
-  const rows = admissionChartRows(INTAKE.view(S), S.admissionVitals);
+  const rows = admissionChartRows({ ...INTAKE.view(S), body: patientMeasurements(S) }, S.admissionVitals);
   const reports = E.reports(S);
   if (reports.length) rows.push(['已获查体与检查', reports.slice(-3).reverse().map(r => reportDetails(r, r.name + ' · ' + caseTime(r.reportedAt))).join('')]);
   rows.push(['继续采集', '<button class="pill" type="button" id="historySources">补问病史</button> <button class="pill" type="button" id="chartReports">查看报告</button>']);
@@ -5272,7 +5321,8 @@ function showAdmissionIntro(st) {
   el.innerHTML =
     '<div style="width:min(430px,88vw);background:var(--card);color:var(--ink);border-radius:16px;padding:20px 20px 16px;' +
       'box-shadow:0 20px 60px rgba(0,0,0,.30);border:1px solid var(--line)">' +
-      '<div style="font-size:11px;letter-spacing:2px;color:var(--ink-3);margin-bottom:6px">新患者入院</div>' +
+      '<div style="font-size:11px;letter-spacing:2px;color:var(--ink-3);margin-bottom:6px">' +
+        (p.age < 18 ? '儿科患者入院' : '新患者入院') + '</div>' +
       '<div style="font-size:19px;font-weight:700;margin-bottom:2px">' + escapeHtml(p.name || '患者') + '</div>' +
       '<div style="font-size:12.5px;color:var(--ink-3);margin-bottom:12px">' +
         (p.age ? p.age + ' 岁 · ' : '') + (p.sex || '') + (p.weight ? ' · ' + p.weight + ' kg' : '') +
@@ -5551,10 +5601,11 @@ function severeCondition(st, pressure, includeVentilation = true) {
   if (E.isArrest(st)) return LIFE_ECG.rhythmLabel(st);
   if (consciousnessStatus(st.gcs) === 'crit') return '意识障碍';
   if (st.visibleDIC) return '多处弥漫性渗血';
-  if ((pressure.map ?? 90) < 65) return '平均动脉压过低';
+  const child = childVitalRanges(st);
+  if ((pressure.map ?? 90) < (child?.mapMin ?? 65)) return '平均动脉压过低';
   if (st.spo2 == null) return '脉氧无信号';
   if (st.spo2 < 90) return '血氧过低';
-  if (st.hr > 130 || st.hr < 45) return '心率异常';
+  if (st.hr > (child ? child.hrMax + 10 : 130) || st.hr < (child ? child.hrMin - 10 : 45)) return '心率异常';
   if (st.k > 6.5) return '严重高血钾';
   if (E.temperatureStatus(st.temp) === 'crit') return '体温危急';
   return includeVentilation && st.vent ? '机械通气中' : '';
@@ -5594,6 +5645,11 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.5', notes: [
+    '七级急诊可遇到 6–18 岁的急性哮喘、严重低血糖或持续惊厥。可以向家属补问病史。儿童的基础心率、呼吸、循环与通气按年龄和体型变化。',
+    '按体重的药物在给药页显示计算依据和本次总量，已适配的儿科急救途径会填入本床参考量。18 岁使用成人用药方案。',
+    '新病例可见明显消瘦或肥胖。相同失血量对不同体型的影响有差异，部分老年患者在低灌注时更容易耗竭代偿。',
+  ] },
   { v: '1.62.4', notes: [
     '胰岛素仍在起效时，补糖后可能再次低血糖。严重少尿时利尿剂排钾减弱，低血钾会增强地高辛对心率的影响。',
     '阿片类镇痛按累积给药量影响呼吸，纳洛酮可部分逆转。沙丁胺醇和异丙托溴铵通过缓解气道痉挛改善通气。',

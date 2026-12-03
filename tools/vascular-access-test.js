@@ -154,4 +154,128 @@ const legacy = access.addLegacyLine(emptyBed);
 assert.equal(legacy.id, 'legacy-1');
 assert.equal(access.getLine(access.restoreState(JSON.parse(JSON.stringify(emptyBed))), legacy.id).origin, 'legacy');
 
-console.log('vascular access checks passed');
+// 给药界面参考剂量、实际计价和经外周静脉/骨内通路的医嘱共用一个方案。
+{
+  const SUB = require('../prototype/substances.js');
+  const G = require('../prototype/generator.js');
+  const E = require('../prototype/engine.js');
+  function patient(init = {}, { age = 8, weight = 20, line = 'piv' } = {}) {
+    return E.create({ id: 'pediatric-dose-control', seed: 101, diff: 7, init: { ...G.BASE, ...init },
+      prehospitalAccess: line ? { type: line } : undefined }, { age, weight, sex: '男', height: 120 });
+  }
+  const arrest = patient({ rhythm: 'pea' });
+  assert.equal(E.orderMedication(arrest, 'epi').status, 'invalid');
+  E.examine(arrest, 'central_pulse');
+  const epi = E.medicationDoseGuide(arrest, 'epi', '静推');
+  assert.deepEqual([epi.referenceDose, epi.weightKg, epi.perKg, epi.totalUnit, epi.maxDose, epi.protocolMaxDose],
+    [0.2, 20, 0.01, 'mg', 0.2, 1]);
+  assert.equal(E.orderMedication(arrest, 'epi', 1, '静推').status, 'invalid');
+  assert.equal(E.give(arrest, 'epi', 1, '静推'), null);
+  assert.equal(E.orderMedication(arrest, 'epi', epi.minDose / 2, '静推').status, 'invalid');
+  assert.equal(E.orderMedication(arrest, 'epi', 0.2, '骨内推注').status, 'access');
+  assert.equal(E.give(arrest, 'epi', 0.2, '骨内推注'), null);
+  assert.equal(E.orderMedication(arrest, 'epi').order.dose, 0.2);
+  assert.deepEqual([arrest.given[0].d, arrest.given[0].cost, arrest.pk[0].arrestDoseScale], [0.2, 11, 1]);
+  const io = patient({ rhythm: 'pea' }, { line: 'io' });
+  E.examine(io, 'central_pulse');
+  assert.equal(E.medicationDoseGuide(io, 'epi').preferred, true);
+  assert.equal(E.orderMedication(io, 'epi', undefined, '静推').status, 'invalid');
+  assert.equal(E.orderMedication(io, 'epi').order.dose, 0.2);
+  assert.equal(io.given[0].route, '骨内推注');
+  const saved = JSON.parse(JSON.stringify(io));
+  const restored = { ...saved, cas: io.cas };
+  E.restorePatient(restored, saved);
+  assert.equal(restored.pk[0].arrestDoseScale, 1);
+  assert.deepEqual(restored.given, io.given);
+  const compressionsOnly = patient({ rhythm: 'pea' });
+  for (const S of [arrest, restored, compressionsOnly]) E.ACTIONS.cpr.apply(S);
+  for (let i = 0; i < 20; i++) {
+    for (const S of [arrest, restored, compressionsOnly]) E.tick(S, 5);
+  }
+  assert.equal(arrest.roscAt, restored.roscAt);
+  assert.ok(arrest.roscAt > 0);
+  assert.equal(compressionsOnly.roscAt, undefined);
+  assert.equal(E.orderMedication(patient(), 'epi').status, 'invalid');
+  const allergic = patient({ anaphyl: 0.5 }, { line: null });
+  assert.equal(E.orderMedication(allergic, 'epi', undefined, '肌注').order.dose, 0.2);
+  const adult = patient({ rhythm: 'pea' }, { age: 18, weight: 70 });
+  assert.equal(E.orderMedication(adult, 'epi').order.dose, 1);
+
+  const controlGlucose = patient({ glu: 2.1, insulinLoad: 6 });
+  const treatedGlucose = patient({ glu: 2.1, insulinLoad: 6 });
+  const dextrose = E.medicationDoseGuide(treatedGlucose, 'dextrose10');
+  assert.deepEqual([dextrose.route, dextrose.referenceDose, dextrose.preferred], ['缓慢静注', 40, true]);
+  assert.equal(E.orderMedication(treatedGlucose, 'dextrose10', 500, '静滴').status, 'invalid');
+  assert.equal(E.orderMedication(treatedGlucose, 'dextrose50', 25, '静推').status, 'invalid');
+  assert.equal(E.orderMedication(treatedGlucose, 'dextrose10').order.dose, 40);
+  assert.equal(treatedGlucose.given[0].cost, 1.28);
+  for (let i = 0; i < 36; i++) {
+    E.tick(controlGlucose, 5);
+    E.tick(treatedGlucose, 5);
+  }
+  assert.ok(controlGlucose.glu < 2.2 && treatedGlucose.glu > 4);
+
+  for (const [drug, route, dose] of [['lorazepam', '静推', 2], ['midazolam', '静推', 2], ['midazolam', '肌注', 4]]) {
+    const S = patient({ seizure: 0.9 }, { line: route === '肌注' ? null : 'piv' });
+    assert.equal(E.orderMedication(S, drug, dose * 2, route).status, 'invalid');
+    assert.equal(E.orderMedication(S, drug, undefined, route).order.dose, dose);
+    assert.ok(S.seizure < 0.2);
+    assert.equal(S.given[0].cost, E.drugPrice(SUB.byId(drug), dose, S.patient));
+    assert.equal(S.pk[0].scale, dose / SUB.byId(drug).routes.find(r => r.r === route).d);
+  }
+  const diazepam = patient({ seizure: 0.9 }, { age: 8, weight: 25 });
+  const youngerDiazepam = E.medicationDoseGuide(patient({ seizure: 0.9 }, { age: 4, weight: 25 }), 'diazepam', '静推');
+  const largerDiazepam = E.medicationDoseGuide(patient({ seizure: 0.9 }, { age: 12, weight: 50 }), 'diazepam', '静推');
+  const diazepamGuide = E.medicationDoseGuide(diazepam, 'diazepam');
+  assert.deepEqual([diazepamGuide.perKg, diazepamGuide.referenceDose, diazepamGuide.maxDose], [0.3, 7.5, 7.5]);
+  assert.deepEqual([youngerDiazepam.referenceDose, largerDiazepam.referenceDose], [5, 10]);
+  assert.equal(E.orderMedication(diazepam, 'diazepam', 10, '静推').status, 'invalid');
+  assert.equal(E.orderMedication(diazepam, 'diazepam').order.dose, 7.5);
+  assert.ok(diazepam.seizure < 0.2);
+  assert.deepEqual([diazepam.given[0].cost, diazepam.pk[0].scale], [13.5, 1.5]);
+  assert.equal(E.medicationDoseGuide(adult, 'diazepam').referenceDose, SUB.byId('diazepam').dose);
+
+  const recurrent = patient({ seizure: 0.9 });
+  assert.equal(E.orderMedication(recurrent, 'lorazepam', 0.5).status, 'given');
+  const seizureAfterFirstLine = recurrent.seizure;
+  assert.equal(E.orderMedication(recurrent, 'levetiracetam').order.dose, 1200);
+  E.tick(recurrent, 60);
+  assert.ok(recurrent.seizure < seizureAfterFirstLine);
+
+  const asthma = patient({ airwayResistance: 0.8, gcs: 15 });
+  assert.equal(E.orderMedication(asthma, 'salbutamol').order.dose, 5);
+  assert.equal(E.orderMedication(asthma, 'ipratropium').order.dose, 0.25);
+  asthma.airwayResistance = 0.15;
+  assert.equal(E.orderMedication(asthma, 'dexamethasone').order.dose, 12);
+  assert.equal(asthma.given.at(-1).route, '口服');
+  for (const [id, route] of [['salbutamol', '吸入'], ['dextrose10', '缓慢静注'], ['epi', '肌注'],
+    ['lorazepam', '静推'], ['levetiracetam', '静滴'], ['dexamethasone', '口服']]) {
+    assert.equal(E.medicationDoseGuide(patient(), id, route).unavailableReason, null, id);
+  }
+
+  const febrile = { temp: 39.2, infection: 0.73, contractility: 0.9 };
+  const fever = patient(febrile, { age: 6 });
+  const feverControl = patient(febrile, { age: 6 });
+  const feverGuide = E.medicationDoseGuide(fever, 'acetaminophen', '口服');
+  assert.deepEqual([feverGuide.referenceDose, feverGuide.maxDose, feverGuide.protocolMaxDose, feverGuide.pediatricAdapted],
+    [300, 300, 1000, true]);
+  assert.equal(E.orderMedication(fever, 'acetaminophen', 500, '口服').status, 'invalid');
+  assert.equal(E.orderMedication(fever, 'acetaminophen').order.dose, 300);
+  assert.equal(fever.tox.apap, 300);
+  assert.equal(Math.round(fever.given[0].cost * 100), 360);
+  for (let i = 0; i < 480; i++) {
+    E.tick(fever, 5);
+    E.tick(feverControl, 5);
+  }
+  assert.ok(fever.temp < feverControl.temp - 0.1);
+  assert.equal(E.medicationDoseGuide(fever, 'nacl').adultCatalogDose, true);
+
+  const largerAdult = patient({}, { age: 55, weight: 140 });
+  const pcc = E.medicationDoseGuide(largerAdult, 'pcc4');
+  assert.deepEqual([pcc.weightKg, pcc.total, pcc.totalUnit, pcc.maxTotalDose], [100, 4000, 'IU', 5000]);
+  assert.equal(E.orderMedication(largerAdult, 'pcc4').order.dose, 40);
+  const pump = E.medicationDoseGuide(largerAdult, 'esmolol');
+  assert.deepEqual([pump.dose, pump.total, pump.totalUnit], [50, 7000, 'μg/min']);
+}
+
+console.log('vascular access and weight-based medication checks passed');

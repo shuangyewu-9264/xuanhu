@@ -63,6 +63,24 @@ function conversionRates(S) {
 
 const random = Math.random;
 try {
+  const child = E.create(bed().cas, { name: '测试', age: 7, sex: '男', weight: 25, height: 125 });
+  assert.deepEqual(E.defibEnergies(child.patient), [50, 100]);
+  assert.equal(child.defibEnergy, 50);
+  assert.equal(E.setDefibEnergy(child, 200), false);
+  press(child);
+  child.t += E.defibChargeSeconds(50);
+  Math.random = () => 0.999;
+  press(child);
+  assert.equal(child.rhythm, 'vf');
+  assert.equal(child.defibEnergy, 100, '首次电击未成功，预填后续能量');
+  const saved = JSON.parse(JSON.stringify({ ...child, cas: undefined }));
+  const reopened = Object.assign(E.create(child.cas, child.patient), saved);
+  E.restorePatient(reopened, saved);
+  assert.equal(reopened.defibEnergy, 100);
+  assert.equal(E.defibChargeRemaining(reopened), E.defibChargeRemaining(child));
+  assert.deepEqual(E.defibEnergies({ age: 17, weight: 106 }), [200], '体重大时受设备上限限制');
+  assert.equal(E.defibEnergies({ age: 18, weight: 55 }), E.DEFIB_ENERGIES);
+
   const early = bed('pulseless_vt');
   const severe = bed();
   Object.assign(severe, { _vfMin: 1.4, ph: 6.95, k: 7.3 });

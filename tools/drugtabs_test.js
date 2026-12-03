@@ -1,10 +1,81 @@
 const assert = require('node:assert/strict');
 const { launchBrowser, gameUrl, enterWard } = require('./browser');
 
+async function checkPediatricGlucose(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, offline: true });
+  try {
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      const raf = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = callback => callback.name === 'loop' ? 0 : raf(callback);
+    });
+    await page.goto(gameUrl);
+    const code = await page.evaluate(() => {
+      const spec = window.CASEGEN.generate(7, 19);
+      return window.SHARE.make(window.LIFE.create(spec));
+    });
+
+    await page.locator('#lobby [data-act="consult"]').click();
+    await page.locator('#cIn').fill(code);
+    await page.locator('#cParse').click();
+    assert.match(await page.locator('#cPreview').innerText(), /6 岁 · 23 kg[\s\S]*第 7 级/);
+    await page.locator('#cTake').click();
+    await page.locator('#lobby').waitFor({ state: 'hidden' });
+    const admission = await page.evaluate(() => {
+      const { S } = window.__LIFE_GAME;
+      return [S.patient.age, S.patient.weight, S.diff, S.cas.pediatricAdmission, S.cas.cases[0], S.glu];
+    });
+    assert.deepEqual(admission.slice(0, 5), [6, 23, 7, true, 'hypogly']);
+    assert.ok(admission[5] < 3);
+
+    await page.locator('#btnDrug').click();
+    await page.getByRole('searchbox', { name: '搜索全库' }).fill('10% 葡萄糖');
+    const item = page.locator('#drugList [data-id="dextrose10"]');
+    assert.match(await item.innerText(), /缓慢静注[\s\S]*46\s*mL/);
+    await item.click();
+    const give = page.locator('#dGo');
+    const pediatricRoute = page.getByRole('button', { name: '缓慢静注', exact: true });
+    assert.equal(await pediatricRoute.getAttribute('aria-pressed'), 'true');
+    assert.match(await page.locator('[data-weight-dose]').innerText(), /实际体重 23 kg · 参考 2 mL\/kg · 本次总量 46 mL/);
+    assert.match(await give.innerText(), /缓慢静注.*46\s*mL.*3\s*分钟/);
+    assert.ok(await give.isEnabled());
+    assert.ok(await page.locator('#dPlus').isDisabled());
+
+    await page.getByRole('button', { name: '静滴', exact: true }).click();
+    assert.ok(await give.isDisabled());
+    await pediatricRoute.click();
+    await give.click();
+    assert.match(await page.locator('#infusionList').innerText(), /10% 葡萄糖[\s\S]*缓慢静注/);
+
+    const result = await page.evaluate(code => {
+      const { E, S } = window.__LIFE_GAME;
+      const untreated = window.SHARE.rebuild(window.SHARE.parse(code).data, E);
+      const order = S.given.at(-1);
+      const values = [order?.id, order?.d, order?.route, order?.infusionMinutes];
+      for (const state of [S, untreated]) {
+        for (let elapsed = 0; elapsed < 180; elapsed += 5) {
+          E.tick(state, 5);
+          window.CASEGEN.step(state, 5, E);
+        }
+      }
+      return { values, treated: S.glu, untreated: untreated.glu };
+    }, code);
+    assert.deepEqual(result.values, ['dextrose10', 46, '缓慢静注', 3]);
+    assert.ok(result.treated >= 4 && result.treated > result.untreated + 1.5);
+    assert.deepEqual(errors, []);
+    console.log(`6 岁 N7 低血糖患儿已完成 46 mL 缓慢静注，给药/对照血糖 ${result.treated.toFixed(2)} / ${result.untreated.toFixed(2)} mmol/L。`);
+  } finally {
+    await page.close();
+  }
+}
+
 async function main() {
   const browser = await launchBrowser();
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, offline: true });
+    page.setDefaultTimeout(8000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
@@ -78,6 +149,18 @@ async function main() {
     await give.click();
     assert.ok(await page.evaluate(() => window.__LIFE_GAME.S.given.some(g => g.id === 'levetiracetam' && g.infusionMinutes === 15)));
     assert.equal(await search.inputValue(), '左乙拉西坦');
+    await search.fill('10% 葡萄糖');
+    await catalog.locator('[data-id="dextrose10"]').click();
+    assert.equal(await page.getByRole('button', { name: '静滴', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.match(await give.innerText(), /静滴.*500\s*mL.*30\s*分钟/);
+    assert.equal(await page.locator('[data-weight-dose]').count(), 0);
+    await page.getByRole('button', { name: '缓慢静注', exact: true }).click();
+    assert.ok(await give.isDisabled());
+    await page.getByRole('button', { name: '返回药物列表' }).click();
+    await search.fill('50% 葡萄糖');
+    await catalog.locator('[data-id="dextrose50"]').click();
+    assert.match(await give.innerText(), /给予.*25\s*mL/);
+    assert.ok(await give.isEnabled());
     await page.locator('#sheetClose').click();
     await page.locator('#btnMenu').click();
     await page.getByText('费用与医保', { exact: true }).click();
@@ -86,6 +169,7 @@ async function main() {
     assert.equal(await bill.locator('dt:has-text("家庭自付") + dd').innerText(), '¥' + (799 + price - covered).toFixed(2));
     assert.deepEqual(errors, []);
     console.log('药库分类、跨类搜索、返回列表，以及新药的泵入与静滴医嘱均通过。');
+    await checkPediatricGlucose(browser);
   } finally {
     await browser.close();
   }

@@ -13,6 +13,7 @@ const deadline = 360 * minute;
 const n7 = 7;
 const afeId = 'amnioticFluidEmbolism';
 const primaryIds = G.MODULES.filter(module => G.minimumDifficulty(module) === n7 || module.id === 'varicealBleed').map(module => module.id);
+const pediatricIds = ['asthma', 'hypogly', 'seizure'];
 
 const act = (S, id) => E.ACTIONS[id].apply(S);
 const lastOrder = (S, id) => S.given.findLast(order => order.id === id);
@@ -282,12 +283,45 @@ const paths = {
   [afeId]: afeCare,
 };
 
+function pediatricAdmissionCare(S) {
+  const age = S.patient.age;
+  if (S.tags.includes('asthma')) {
+    if (S.airwayResistance > 0.20 && sinceOrder(S, 'salbutamol') >= 12 * minute) {
+      medicine(S, 'salbutamol', undefined, '吸入');
+      medicine(S, 'ipratropium', undefined, '吸入');
+    }
+    if (S.gcs >= 13 && !S.vent && S.rr <= 30 && !E.medicationDoseGuide(S, 'dexamethasone', '口服').unavailableReason) {
+      once(S, 'dexamethasone', age < 18 ? undefined : 8, '口服');
+    }
+  }
+  if (S.tags.includes('hypogly') && S.glu < 4) {
+    if (age < 18 && sinceOrder(S, 'dextrose10') >= 5 * minute &&
+        !E.medicationDoseGuide(S, 'dextrose10', '缓慢静注').unavailableReason) {
+      medicine(S, 'dextrose10', undefined, '缓慢静注');
+    } else if (age >= 18 && sinceOrder(S, 'dextrose50') >= 5 * minute) {
+      medicine(S, 'dextrose50', 12.5, '静推');
+    }
+  }
+  if (S.tags.includes('seizure') && S.seizure > 0.20) {
+    const doses = S.given.filter(order => order.id === 'lorazepam').length;
+    if (doses < 2 && sinceOrder(S, 'lorazepam') >= 5 * minute) {
+      medicine(S, 'lorazepam', age < 18 ? undefined : 4, '静推');
+    } else if (doses >= 2 && sinceOrder(S, 'lorazepam') >= 5 * minute) {
+      once(S, 'levetiracetam', age < 18 ? undefined : 3000, '静滴');
+    }
+  }
+  breathing(S, E.bp(S));
+}
+
 function rescue(spec, stepSeconds = 5) {
   const S = E.create(spec, spec.patient);
-  const care = paths[spec.cases[0]];
+  const care = spec.pediatricAdmission ? pediatricAdmissionCare : paths[spec.cases[0]];
   assert.ok(care, `缺少 ${spec.cases[0]} 救治路径`);
   while (S.running && S.t < deadline) {
-    if (care === afeCare) {
+    if (care === pediatricAdmissionCare) {
+      ensureAccess(S);
+      care(S);
+    } else if (care === afeCare) {
       afeCare(S, { ecmo: S.afeSeverity > 1 });
     } else {
       if (E.isArrest(S)) rescueArrest(S);
@@ -315,6 +349,13 @@ function sampleNaturalCases(lastSeed, sweep = false) {
   for (let seed = 0; seed <= lastSeed; seed++) {
     const spec = G.generate(n7, seed);
     const [primary, ...companions] = spec.cases;
+    if (spec.pediatricAdmission) {
+      const age = spec.patient.age;
+      const group = age === 6 || age >= 17 ? age : age < 12 ? '7–11' : '12–16';
+      const key = sweep ? seed : `${primary}:${group}`;
+      if (!selected.has(key)) selected.set(key, spec);
+      continue;
+    }
     if (!primaryIds.includes(primary)) continue;
     const { afTrigger, rhythm, vtFillingReserve, avnrtUnstable, standardRescueCare, afeSeverity } = spec.init;
     const key = sweep ? seed : JSON.stringify([
@@ -366,6 +407,7 @@ function main() {
       if (id === afeId || id === 'varicealBleed') assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的单病病例 ${id}`);
       else assert.ok(coverage.get(id)?.[1] > 0, `缺少自然生成的混合病例 ${id}`);
     }
+    for (const id of pediatricIds) assert.ok(coverage.get(id)?.[0] > 0, `缺少自然生成的儿科单病病例 ${id}`);
     const varicealCases = specs.filter(spec => spec.cases[0] === 'varicealBleed');
     assert.equal(coverage.get('varicealBleed')[2], 0, '曲张出血最多叠加一种伴病');
     for (const subtype of ['esophageal', 'gastricFundal']) {

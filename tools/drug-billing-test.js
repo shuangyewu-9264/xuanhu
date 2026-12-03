@@ -7,7 +7,12 @@ const ACHIEVEMENTS = require('../prototype/achievements');
 const SHARE = require('../prototype/share');
 
 const baseline = { id: 'drug-billing-test', init: { ...CASEGEN.BASE } };
-const bed = (weight = 70, scenario = baseline) => E.create(scenario, { weight });
+const bed = (weight = 70, scenario = baseline) => E.create(scenario, {
+  weight,
+  age: scenario.patient?.age ?? scenario.age ?? 45,
+  sex: scenario.patient?.sex ?? scenario.sex ?? '男',
+  height: scenario.patient?.height ?? scenario.height ?? 172,
+});
 const close = (actual, expected, message) => {
   assert.ok(Math.abs(actual - expected) < 1e-9, `${message} (${actual} != ${expected})`);
 };
