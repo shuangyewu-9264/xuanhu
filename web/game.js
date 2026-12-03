@@ -4967,6 +4967,60 @@ function openGlossary(q, cat) {
     });
   });
 }
+/* ---------------- 速记公式 ---------------- */
+function openFormulas(q) {
+  const F = window.FORMULAS;
+  if (!F) { openDetail('速记公式', '', [['状态', '公式模块未加载']], ''); return; }
+  openSheet('速记公式', F.LIST.length + ' 条 · 点条目看变量与示例', []);
+  const host = document.querySelector('#sheetList');
+  if (!host) return;
+
+  const rowHtml = f =>
+    '<div class="drow" data-f="' + f.id + '"><span class="nm">' + escapeHtml(f.name) +
+    (f.abbr ? '<span style="font-size:10px;color:var(--ink-3)"> · ' + escapeHtml(f.abbr) + '</span>' : '') +
+    '</span><span class="amt" style="font-size:11px;color:var(--ink-3)">' + escapeHtml(f.expr) + '</span></div>';
+
+  host.innerHTML =
+    '<div style="padding:2px 12px 8px"><input id="fmSearch" type="search" autocomplete="off" ' +
+    'placeholder="搜索公式、缩写或变量…" style="width:100%;padding:10px 12px;border-radius:11px;' +
+    'border:1px solid var(--line);font:inherit;font-size:14px;outline:none;color:var(--ink);' +
+    'background:var(--subtle)"></div><div id="fmList"></div>';
+
+  const inp = host.querySelector('#fmSearch');
+  const listHost = host.querySelector('#fmList');
+
+  function paint() {
+    const items = F.search(inp.value);
+    if (!items.length) {
+      listHost.innerHTML = '<div style="padding:18px;color:var(--ink-3);font-size:13px">没有匹配的公式</div>';
+      return;
+    }
+    listHost.innerHTML = items.map(rowHtml).join('');
+    listHost.querySelectorAll('[data-f]').forEach(el => {
+      el.addEventListener('click', () => {
+        const f = F.get(el.dataset.f);
+        if (!f) return;
+        const kv = [['公式', f.expr]];
+        for (const v of (f.vars || [])) kv.push([v[0] + ' · ' + v[1], v[2] || '']);
+        if (f.example) kv.push(['代入示例', f.example]);
+        if (f.note) kv.push(['提示', f.note]);
+        openDetail(f.name + (f.abbr ? '（' + f.abbr + '）' : ''), '速记公式', kv, '');
+      });
+    });
+  }
+
+  if (q) inp.value = q;
+  paint();
+  host.scrollTop = 0;
+  try {
+    if (window.matchMedia && window.matchMedia('(pointer: fine)').matches) {
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+  } catch (e) {}
+  inp.addEventListener('input', paint);
+}
+
 function openHandbook() {
   const H = window.HANDBOOK;
   if (!H) { openDetail('行医手册', '', [['状态', '手册模块未加载']], ''); return; }
@@ -5077,6 +5131,7 @@ function openBedsideMenu(assessment) {
     {n:'行医手册', tag: handbookTag(), amt:'查看', run: () => openHandbook()},
     {n:'指标走势', tag:isEDIntake(patient) ? '床旁监护' : '血压·心率·血钾…', amt:'查看', run: () => openChart()},
     {n:'术语表', tag:(window.GLOSSARY?window.GLOSSARY.TERMS.length:0)+' 条', amt:'查看', run: () => openGlossary()},
+    ...(window.FORMULAS ? [{n:'速记公式', tag: window.FORMULAS.LIST.length + ' 条', amt:'查看', run: () => openFormulas()}] : []),
     {n:'成就', tag: (window.ACHIEVEMENTS ? `${window.ACHIEVEMENTS.unlocked().size} / ${window.ACHIEVEMENTS.list.length} 已解锁` : '未加载'), amt:'查看', run: () => openAchievements()},
     {n:'难度设置', tag:'病例难度 ' + caseDiff + ' · 指导 ' + ((MENTOR.LEVELS[level]||MENTOR.LEVELS.intern).name), amt:'', run: () => openSheet('难度设置', '两轴独立', difficultyRows())},
     {n: nightMode ? '☀ 切回白天' : '🌙 夜间模式', tag: nightMode ? '当前为深色界面' : '当前白天', amt:'切换', run: () => { closeSheet(); toggleNight(); }},
@@ -6034,7 +6089,7 @@ try {
 } catch (e) {}
 requestAnimationFrame(loop);
 window.__showLobby = showLobby; window.__hideLobby = hideLobby; window.__checkBudget = checkBudget; window.openChart = openChart; window.openStats = openStats;
-window.__LIFE_GAME = { get S() { return S; }, get beds() { return beds; }, get activeIdx() { return activeIdx; }, E, checkUpdate, silentUpdateCheck, openGlossary, openHandbook, startCase, openAdmission, openBeds, switchBed, showAdmissionIntro };
+window.__LIFE_GAME = { get S() { return S; }, get beds() { return beds; }, get activeIdx() { return activeIdx; }, E, openFormulas, checkUpdate, silentUpdateCheck, openGlossary, openHandbook, startCase, openAdmission, openBeds, switchBed, showAdmissionIntro };
 })();
 
 
