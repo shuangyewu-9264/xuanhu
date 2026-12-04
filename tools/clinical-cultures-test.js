@@ -129,4 +129,61 @@ for (const level of [1, 5, 6, 7]) {
   E.ACTIONS.ureteral_stent.apply(bed);
   assert.equal(bed.cost, cost);
 }
-console.log('培养时间线、采样快照、病历回放、难度提示与病灶引流通过。');
+{
+  const withPneumoniaShunt = cas => ({ ...cas, init: { ...cas.init, pneumoniaGasExchangeLoad: 0.10 } });
+  const advance = (S, seconds) => {
+    while (seconds > 0 && S.running) {
+      const step = Math.min(5, seconds);
+      E.tick(S, step);
+      G.step(S, step, E);
+      seconds -= step;
+    }
+    assert.ok(S.running);
+  };
+
+  const adult = G.generateVersion(7, 42, 20, ['communityPneumonia']);
+  const olderAdult = G.generateVersion(7, 2845, 20);
+  assert.ok(olderAdult.patient.age >= 65 && olderAdult.init.chronicPaco2 > 40);
+  for (const cas of [adult, olderAdult]) {
+    const legacy = E.create(cas);
+    const acute = E.create(withPneumoniaShunt(cas));
+    assert.equal(legacy.shuntSrc.pneumonia, undefined);
+    assert.equal(acute.shuntSrc.pneumonia, 0.10);
+    assert.ok(acute.pao2 < legacy.pao2 && acute.spo2 < legacy.spo2, '新增分流应降低首帧氧合');
+  }
+  const child = E.create(G.generateVersion(7, 4, 20));
+  assert.ok(child.patient.age < 18 && child.tags.includes('communityPneumonia'));
+  advance(child, 60);
+  assert.equal(child.pneumoniaGasExchangeLoad, undefined);
+  assert.equal(child.shuntSrc.pneumonia, undefined);
+
+  const cas = withPneumoniaShunt(adult);
+  const roomAir = E.create(cas);
+  const oxygenOnly = E.create(cas);
+  const treated = E.create(cas);
+  E.setOxygenFlow(oxygenOnly, 2);
+  E.setOxygenFlow(treated, 2);
+  for (const S of [roomAir, oxygenOnly, treated]) advance(S, 60);
+  assert.ok(oxygenOnly.spo2 > roomAir.spo2 + 1, '氧疗先改善实际氧合');
+  const access = E.startAccess(treated, 'piv');
+  assert.ok(access.ok);
+  const accessSeconds = access.attempt.endsAt - treated.t;
+  for (const S of [oxygenOnly, treated]) advance(S, accessSeconds);
+  assert.equal(treated.microbiology.susceptibility.ceftriaxone, 'S');
+  assert.ok(E.orderMedication(treated, 'ceftriaxone', 2, '静滴').ok);
+  for (const S of [oxygenOnly, treated]) advance(S, 30 * 60);
+  assert.ok(treated.infection < oxygenOnly.infection && treated.pneumoniaGasExchangeLoad > 0.02,
+    '感染先好转，分流负担稍后回落');
+
+  const saved = JSON.parse(JSON.stringify({ ...treated, cas: undefined }));
+  const restored = Object.assign(E.create(cas), saved);
+  E.restorePatient(restored, saved);
+  for (const S of [oxygenOnly, treated, restored]) advance(S, 60 * 60);
+  assert.equal(restored.pneumoniaGasExchangeLoad, treated.pneumoniaGasExchangeLoad);
+  assert.equal(restored.shuntSrc.pneumonia, treated.shuntSrc.pneumonia);
+  assert.ok(oxygenOnly.infection >= adult.init.infection && oxygenOnly.pneumoniaGasExchangeLoad >= 0.10);
+  assert.ok(restored.infection < 0.18 && restored.pneumoniaGasExchangeLoad < 0.02);
+  assert.ok(restored.pulmonaryInfiltrate > 0.45 && E.roomAirSaturation(restored) >= 94,
+    '撤氧评估随氧合改善，肺浸润仍可在影像上显示');
+}
+console.log('培养时间线、采样快照、病历回放、难度提示、病灶引流与肺炎氧合通过。');

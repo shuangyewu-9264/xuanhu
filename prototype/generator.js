@@ -13,7 +13,7 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 20;
+const VERSION = 21;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const SPECIALIST_CASES_VERSION = 9;
@@ -28,6 +28,8 @@ const GRADED_CASES_VERSION = 18;
 const RECENT_ALCOHOL_EXPOSURE_VERSION = 19;
 const ORAL_POISON_EVIDENCE_VERSION = 19;
 const N7_COMBINATIONS_VERSION = 20;
+const N7_PRESENTATIONS_VERSION = 21;
+const N7_CRITICAL_PRESENTATIONS = root.N7_CRITICAL_PRESENTATIONS || (typeof module !== 'undefined' && module.exports ? require('./n7-critical-presentations.js') : null);
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
 const CORONARY_EMERGENCIES = root.CORONARY_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./coronary-emergencies.js') : null);
@@ -1844,6 +1846,45 @@ function pediatricRespiratoryInfection(module, mainId) {
   return { ...module, ageRange: [6, 18], init, history };
 }
 
+// 新自然来诊的院前病情差异。独立抽样，同一患者只加重一个病理过程。
+function varyN7Presentation(init, cases, tier, pediatric, fusion, seed) {
+  if (tier === 1) return;
+  const draw = mulberry32(seed ^ 0x4c702eab);
+  if (tier === 3) {
+    N7_CRITICAL_PRESENTATIONS.applyCriticalPresentation(init, cases[0], draw());
+    return;
+  }
+  if (draw() >= 0.75) return;
+  const extent = draw();
+  if (cases.includes('communityPneumonia') && init.airwayResistance < 0.3 &&
+      init.pao2 >= 65 && init.rr >= 12 && (pediatric || init.vol >= 3.7)) {
+    init.pneumoniaGasExchangeLoad = 0.06 + 0.04 * extent;
+    return;
+  }
+  if (pediatric || init.age < 18 || init.gcs < 12 || init.vol < 3.7 || init.pao2 < 65) return;
+  if (cases[0] === CORONARY_EMERGENCIES.NSTEMI) {
+    CORONARY_EMERGENCIES.applyN7NstemiPresentation(init, extent);
+    return;
+  }
+  if (init.rhythm === 'avnrt' && !init.avnrtUnstable && init.vol >= 4.4) {
+    // 折返频率更快时舒张充盈时间缩短，复律成功后原有的窦律机制接管。
+    const extraRate = 5 + Math.round(3 * extent);
+    init.ventricularRate += extraRate;
+    init.hr += extraRate;
+    return;
+  }
+  const upperUti = cases.includes('pyelonephritis') || cases.includes('obstructivePyelonephritis');
+  if (upperUti || init.afTrigger === 'volume' || cases.includes(VARICEAL_BLEEDING.SITE)) {
+    // 发热伴进食差、房颤的低容量诱因或院前失血，沿用既有补液与止血反应。
+    init.vol -= 0.18 + 0.12 * extent;
+    if (upperUti) init.infection += 0.04 + 0.04 * extent;
+  } else if (fusion && init.sv >= 35 && init.hr >= 55 && !init.avnrtUnstable) {
+    if (cases[1] === 'asthma') init.airwayResistance += 0.05 + 0.03 * extent;
+    // 院前胰岛素仍在起效，补糖后由原有糖代谢模型决定是否再次下降。
+    if (init.companionHypoglycemia) init.insulinLoad += 0.55 + 0.45 * extent;
+  }
+}
+
 function generateCase(difficulty, seed, only, genVersion) {
   const legacy = genVersion === 1;
   const unified = genVersion >= 3;
@@ -2125,6 +2166,10 @@ function generateCase(difficulty, seed, only, genVersion) {
 
   const tags = primary.map(m => m.tag);
   const cases = primary.map(m => m.id);
+  const tier = graded ? Math.max(...primary.map(caseTier)) : null;
+  if (genVersion >= N7_PRESENTATIONS_VERSION && n7Combinations) {
+    varyN7Presentation(init, cases, tier, !!child, fusion, actualSeed);
+  }
   const chronicRenalCase = primary.find(m => m.id === 'highK');
   const chronicRenalCapacity = aki ? 0.68 : Math.min(
     chronicRenalCase ? chronicRenalCase.init.renalFactor * (age >= 65 ? 0.85 : 1) : 1,
@@ -2218,7 +2263,7 @@ function generateCase(difficulty, seed, only, genVersion) {
 
   return {
     id: 'gen', name: names, tags, diff: intakeDifficulty, genVersion,
-    ...(graded ? { tier: Math.max(...primary.map(caseTier)) } : {}),
+    ...(graded ? { tier } : {}),
     ...(child ? { pediatricAdmission: true } : {}),
     age, sex, weight, patient, bloodType: ['A','B','O','AB'][Math.floor(rnd()*4)],
     complaint,

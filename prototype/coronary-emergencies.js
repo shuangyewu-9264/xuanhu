@@ -8,6 +8,8 @@ const ANGIOGRAPHY = 'coronary_angio';
 const PCI_OBSERVATION_SECONDS = 15 * 60;
 const TROPONIN_REPEAT_SECONDS = 30 * 60;
 const TROPONIN_UPPER_LIMIT = 26;
+const NSTEMI_BASE_ISCHEMIA = 0.36;
+const NSTEMI_BASE_CONTRACTILITY = 0.86;
 
 const clamp = (value, lower, upper) => Math.min(upper, Math.max(lower, value));
 const hasTag = (S, tag) => S.tags?.includes(tag);
@@ -133,13 +135,22 @@ function decayWashout(S, minutes) {
   S.coronaryTroponinWashout = (S.coronaryTroponinWashout || 0) * Math.exp(-minutes / 19);
 }
 
+function nstemiContractility(ischemia) {
+  return Math.max(0.54, NSTEMI_BASE_CONTRACTILITY - 0.47 * (ischemia - NSTEMI_BASE_ISCHEMIA));
+}
+
+function applyN7NstemiPresentation(init, extent) {
+  init.coronaryIschemia = NSTEMI_BASE_ISCHEMIA + 0.13 + 0.11 * extent;
+  init.contractility = Math.min(init.contractility, nstemiContractility(init.coronaryIschemia));
+}
+
 const nstemi = {
   id:NSTEMI, tag:NSTEMI, name:'非 ST 段抬高型心肌梗死（NSTEMI）',
   since:9, minDifficulty:6, weight:0.85, standalone:true, ageRange:[42, 84],
   comorbidities:['高血压', '血脂异常'],
   chief:'胸骨后压迫感反复发作 2 小时', chiefMinutesBefore:120,
   init:{ vol:4.45, hr:94, sv:62, svr:17, rr:19, pao2:93, paco2:36, spo2:97, lac:1.6,
-    gcs:15, contractility:0.86, coronaryIschemia:0.36, troponin:15 },
+    gcs:15, contractility:NSTEMI_BASE_CONTRACTILITY, coronaryIschemia:NSTEMI_BASE_ISCHEMIA, troponin:15 },
   history:[
     [120, '患者自述', '步行上坡时胸骨后出现压迫感，停下休息后缓解。'],
     [35, '院前交接', '静坐时胸部不适再次出现，伴恶心和出汗，转运中仍反复发作。'],
@@ -157,6 +168,10 @@ const nstemi = {
     if (S.reperfused) {
       decayWashout(S, minutes);
       S.coronaryIschemia *= Math.exp(-minutes / 10);
+      if (S.cas?.init?.coronaryIschemia > NSTEMI_BASE_ISCHEMIA) {
+        // 再通解除持续缺血，入院已减弱的收缩功能在观察期内逐步回升。
+        S.contractility += (NSTEMI_BASE_CONTRACTILITY - S.contractility) * -Math.expm1(-minutes / 24);
+      }
       S.lactProd = 0.015;
       return;
     }
@@ -164,7 +179,7 @@ const nstemi = {
       0.38 * clamp(E?.heparinActivity(S) || 0, 0, 1);
     const growth = 0.0018 * (1 - protectedFlow + (S.map < 65 ? 0.55 : 0));
     S.coronaryIschemia = clamp(S.coronaryIschemia + growth * minutes, 0, 0.94);
-    S.contractility = Math.max(0.54, 0.86 - 0.47 * (S.coronaryIschemia - 0.36));
+    S.contractility = nstemiContractility(S.coronaryIschemia);
     S.lactProd = 0.015 + 0.025 * S.coronaryIschemia;
   },
 };
@@ -206,6 +221,7 @@ const inferiorRvMi = {
 
 const api = {
   modules:[nstemi, inferiorRvMi], NSTEMI, INFERIOR_RV_MI, ANGIOGRAPHY,
+  applyN7NstemiPresentation,
   angiographyBlocker, canOrderAngiography, angiographyRows, pciBlocker, applyPci, troponinTrend, troponinTrendSamples,
   rvFillingFactor, rightAtrialPressureOffset, isCoronaryCase,
 };

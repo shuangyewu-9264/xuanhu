@@ -5,6 +5,7 @@ const G = require('../prototype/generator.js');
 const I = require('../prototype/intake.js');
 const SHARE = require('../prototype/share.js');
 const pediatricVersion = 17;
+const previousN7Version = 20;
 
 function discover(S, chart) {
   for (const source of chart.sources.filter(source => source.available)) {
@@ -206,9 +207,23 @@ for (const seed of [66, 76]) {
       assert.equal(spec.tier, Math.max(...tiers));
       const limit = difficulty <= 2 || spec.tier === 3 ? 1 : difficulty === 3 || spec.tier === 2 ? 2 : 3;
       assert.ok(spec.cases.length <= limit);
-      if (difficulty === 7) assert.equal(spec.cases.length === 1, spec.tier === 3,
-        `N7 种子 ${seed}：${spec.cases.join(' + ')}`);
-      if (difficulty < 7 && seed < 100) assert.deepEqual(clinicalCase(spec), clinicalCase(G.generateVersion(difficulty, seed, 19)));
+      if (difficulty === 7) {
+        const previous = G.generateVersion(difficulty, seed, previousN7Version);
+        assert.equal(spec.cases.length === 1, spec.tier === 3, `N7 种子 ${seed}：${spec.cases.join(' + ')}`);
+        assert.deepEqual(spec.cases, previous.cases, `N7 种子 ${seed} 的抽病结果`);
+        assert.deepEqual(spec.patient, previous.patient);
+        assert.deepEqual(spec.traits, previous.traits);
+        assert.deepEqual(spec.comorbidities, previous.comorbidities);
+        assert.equal(spec.bloodType, previous.bloodType);
+        assert.deepEqual(spec.admission.background, previous.admission.background);
+        assert.deepEqual(spec.admission.medicationHistory, previous.admission.medicationHistory);
+        assert.equal(spec.init.hardScale, previous.init.hardScale);
+        if (spec.tier === 1) assert.deepEqual(clinicalCase(spec), clinicalCase(previous));
+      } else if (seed < 100) {
+        const previous = G.generateVersion(difficulty, seed, previousN7Version);
+        assert.deepEqual(clinicalCase(spec), clinicalCase(previous));
+        assert.deepEqual(clinicalCase(previous), clinicalCase(G.generateVersion(difficulty, seed, 19)));
+      }
       for (const id of spec.cases) {
         assert.ok(difficulty >= G.minimumDifficulty(modules.get(id)));
         seen.add(id);
@@ -252,6 +267,58 @@ for (const seed of [66, 76]) {
 }
 
 {
+  for (const [seed, cases, changes] of [
+    [3, ['nstemi', 'hypogly'], { coronaryIschemia: 1, contractility: -1 }],
+    [5, ['atrialFibrillationRvr', 'asthma'], { airwayResistance: 1 }],
+    [19, ['hypogly', 'communityPneumonia'], { pneumoniaGasExchangeLoad: 1 }],
+    [23, ['atrialFibrillationRvr', 'hypogly'], { vol: -1 }],
+    [34, ['avnrt', 'bph'], { hr: 1, ventricularRate: 1 }],
+    [36, ['obstructivePyelonephritis', 'asthma'], { vol: -1, infection: 1 }],
+    [69, ['warfarinBleed', 'hypogly'], { insulinLoad: 1, glu: 0 }],
+    [187, ['varicealBleed', 'asthma'], { vol: -1 }],
+    [295, ['pyelonephritis', 'bph'], { vol: -1, infection: 1 }],
+    [1149, ['communityPneumonia', 'dka'], { pneumoniaGasExchangeLoad: 1 }],
+    [90, ['amnioticFluidEmbolism'], { fibrinogen: -1, plt: -1 }],
+    [249, ['aorticDissection'], { aorticDissectionLoad: 1, tamponade: 1 }],
+    [268, ['bacterialMeningitis'], { infection: 1, meningealInflammation: 1, gcs: -1 }],
+    [435, ['aorticDissectionB'], { aorticDissectionLoad: 1, aorticLegMalperfusion: 1 }],
+  ]) {
+    const previous = G.generateVersion(7, seed, previousN7Version);
+    const current = G.generate(7, seed);
+    assert.deepEqual(current.cases, cases);
+    for (const [field, direction] of Object.entries(changes)) {
+      const delta = current.init[field] - (previous.init[field] ?? 0);
+      assert.equal(Math.sign(delta), direction, `N7 种子 ${seed}：${field}`);
+    }
+    if (!current.pediatricAdmission) {
+      assert.deepEqual(clinicalCase(G.generate(7, seed, cases)),
+        clinicalCase(G.generateVersion(7, seed, previousN7Version, cases)));
+    }
+  }
+  for (const seed of [4, 33, 67, 83, 182, 296]) {
+    assert.deepEqual(clinicalCase(G.generate(7, seed)), clinicalCase(G.generateVersion(7, seed, previousN7Version)));
+  }
+}
+
+{
+  const codeV20 = 'HX2-eyJ2IjoyLCJjIjoiZ2VuIiwicyI6MTE0OSwiZyI6MjAsImQiOjcsInAiOnsibiI6IumDremcniIsIngiOiLlpbMiLCJhIjo2NSwidyI6OTEsImgiOjE1N319-ithl';
+  const previousBed = SHARE.rebuild(SHARE.parse(codeV20).data, E);
+  assert.equal(previousBed.cas.genVersion, previousN7Version);
+  assert.deepEqual(previousBed.cas.cases, ['communityPneumonia', 'dka']);
+  assert.equal(previousBed.cas.init.pneumoniaGasExchangeLoad, undefined);
+  assert.equal(E.snapshot(previousBed).pao2, 69);
+  assert.equal(SHARE.make(previousBed), codeV20);
+
+  const currentBed = E.create(G.generate(7, previousBed.seed));
+  assert.ok(currentBed.pao2 < previousBed.pao2 && currentBed.spo2 < previousBed.spo2);
+  const parsed = SHARE.parse(SHARE.make(currentBed));
+  assert.equal(parsed.data.g, 21);
+  const rebuilt = SHARE.rebuild(parsed.data, E);
+  assert.deepEqual(rebuilt.cas.init, currentBed.cas.init);
+  assert.deepEqual(E.snapshot(rebuilt), E.snapshot(currentBed));
+}
+
+{
   const spec = G.generate(7, 19, ['bacterialMeningitis']);
   const testAdjunct = (before, antibiotics, after) => {
     const S = E.create(spec);
@@ -274,7 +341,10 @@ for (const module of G.MODULES) {
   for (const seed of [1, 42, 170, 457]) {
     let previousCount = Infinity;
     for (let difficulty = G.minimumDifficulty(module); difficulty <= 7; difficulty++) {
-      const S = E.create(G.generate(difficulty, seed, [module.id]));
+      const spec = G.generate(difficulty, seed, [module.id]);
+      if (difficulty === 7) assert.deepEqual(clinicalCase(spec),
+        clinicalCase(G.generateVersion(difficulty, seed, previousN7Version, [module.id])));
+      const S = E.create(spec);
       const chart = I.view(S);
       assert.equal(chart.difficulty, difficulty);
       assert.equal(chart.chief.section, 'chief');

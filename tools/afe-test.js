@@ -12,6 +12,8 @@ const afe = 'amnioticFluidEmbolism';
 const minute = 60;
 const moderate = G.generate(7, 90);
 const severe = G.generate(7, 690);
+const previousModerate = G.generateVersion(7, moderate.seed, 20);
+const previousSevere = G.generateVersion(7, severe.seed, 20);
 
 function admit(spec) {
   const S = E.create(spec, spec.patient);
@@ -70,11 +72,16 @@ function assertDischarged(result) {
   assert.ok(bill.selfPay > 0 && bill.selfPay < bill.cap, `${S.seed}: ${JSON.stringify(bill)}`);
 }
 
-for (const spec of [moderate, severe]) {
+for (const [spec, previous] of [[moderate, previousModerate], [severe, previousSevere]]) {
   const S = admit(spec);
   assert.deepEqual(spec.cases, [afe]);
   assert.equal(spec.genVersion, G.VERSION);
-  assert.deepEqual(G.generateVersion(7, spec.seed, 14).init, { ...spec.init, genVersion: 14 });
+  for (let version = 14; version < previous.genVersion; version++) {
+    assert.deepEqual(G.generateVersion(7, spec.seed, version).init, { ...previous.init, genVersion: version });
+  }
+  assert.equal(spec.init.afeSeverity, previous.init.afeSeverity);
+  assert.ok(spec.init.fibrinogen < previous.init.fibrinogen);
+  assert.ok(spec.init.plt < previous.init.plt);
   assert.equal(S.patient.sex, '女');
   assert.ok(S.patient.age >= 20 && S.patient.age <= 42);
   assert.ok(S.delivered && S.deliveryAt < 0);
@@ -98,7 +105,8 @@ for (const spec of [moderate, severe]) {
   assert.deepEqual(olderReplay.cas.init, older.init);
   assert.deepEqual(olderReplay.cas.admission, older.admission);
 }
-assert.equal(moderate.init.afeSeverity, 1);
+assert.equal(previousModerate.init.afeSeverity, 1);
+assert.ok(previousSevere.init.afeSeverity > previousModerate.init.afeSeverity);
 assert.ok(severe.init.afeSeverity > moderate.init.afeSeverity);
 
 const immediate = finish(admit(moderate), {});

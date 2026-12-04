@@ -1677,6 +1677,20 @@ function endCapillaryOxygenPressure(fio2, co2) {
   return Math.max(0, alveolarPo2 - BASE_OXYGEN_GRADIENT);
 }
 
+function advancePneumoniaShunt(S, dtMin) {
+  const admission = S.cas?.init;
+  const initialShunt = admission?.pneumoniaGasExchangeLoad;
+  if (!(initialShunt > 0)) return;
+  // 气体交换随活跃感染负荷滞后恢复，影像残留可持续更久。
+  const recoveryThreshold = 0.18;
+  const initialInfection = Math.max(0.01, (admission.infection ?? 0) - recoveryThreshold);
+  const activeInfection = Math.max(0, S.infection - recoveryThreshold);
+  const target = Math.min(0.18, initialShunt * activeInfection / initialInfection);
+  const currentShunt = S.pneumoniaGasExchangeLoad ?? initialShunt;
+  S.pneumoniaGasExchangeLoad = lerp(currentShunt, target, -Math.expm1(-dtMin / 25));
+  S.shuntSrc.pneumonia = S.pneumoniaGasExchangeLoad;
+}
+
 function oxygenCapacity(S) {
   return 1.34 * S.hb * (1 - (S.coHb || 0));
 }
@@ -4534,6 +4548,7 @@ function advancePhysiology(S, dtSec) {
 
   /* ---------- 8. 气体交换：肺泡通气方程 + Hill + 分流 ---------- */
   /* 分流来源由各病理模块写入，引擎汇总并封顶 0.35（解剖+真性分流上限） */
+  advancePneumoniaShunt(S, dtMin);
   S.shuntSrc.edema = clamp((S.lungWater - 0.25) * 0.45, 0, 0.35);
   S.shuntSrc.ptx = 0.31 * pleuralLoad;   // 塌陷肺仍有部分血流通过
   let shuntSum = 0;

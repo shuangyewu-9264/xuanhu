@@ -141,7 +141,15 @@ const modules = [
       return reasons;
     },
     advance(S, minutes, E) {
-      const impairment = Math.round(Math.max(0, (S.infection - 0.20) * 4 - earlyMeningitisSteroid(S, E)));
+      let inflammation = S.infection;
+      if (S.meningealInflammation != null) {
+        // 较重的入院炎症在有效抗感染后逐渐消退，临床复评可见意识恢复晚于感染指标。
+        const recovery = -Math.expm1(-minutes / 25);
+        S.meningealInflammation = Math.max(S.infection,
+          S.meningealInflammation + (S.infection - S.meningealInflammation) * recovery);
+        inflammation = S.meningealInflammation;
+      }
+      const impairment = Math.round(Math.max(0, (inflammation - 0.20) * 4 - earlyMeningitisSteroid(S, E)));
       S.modBase.gcs = impairment ? -impairment : 0;
     },
   },

@@ -156,7 +156,10 @@ for (const subtype of subtypes) {
     assert.ok(cas, `缺少自然接诊 ${subtype}+${companion}`);
     const explicit = G.generate(7, cas.seed, [condition, companion]);
     assert.deepEqual(explicit.cases, cas.cases);
-    assert.deepEqual(explicit.init, cas.init);
+    const previous = G.generateVersion(7, cas.seed, 20);
+    assert.deepEqual(explicit.init, { ...previous.init, genVersion: explicit.genVersion });
+    assert.ok(cas.init.vol <= explicit.init.vol);
+    assert.deepEqual(cas.init, { ...explicit.init, vol: cas.init.vol });
     assert.deepEqual(G.generate(7, cas.seed, [condition]).cases, [condition]);
     assert.match(cas.chief, /呕血/);
     assert.match(cas.name, /曲张静脉出血/);

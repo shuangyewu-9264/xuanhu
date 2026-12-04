@@ -86,6 +86,14 @@ function advanceDissectionLoad(S, minutes, pressure) {
   S.aorticDissectionLoad = Math.min(2, S.aorticDissectionLoad + (0.001 + 0.012 * impulse) * minutes);
 }
 
+function aorticTamponadeForLoad(load) {
+  return Math.min(1, Math.max(0, (load - 0.93) * 1.50));
+}
+
+function aorticLegMalperfusionForLoad(load) {
+  return Math.min(1, 0.62 + 0.55 * (load - 0.72));
+}
+
 const MEDICATION_HOLD = 'pause_admission_medication';
 const SUPPORT_CHECKS = {
   warfarinBleed: ['coag', '需复查凝血功能'],
@@ -320,7 +328,7 @@ const aorticDissection = {
     }
     const pressure = E.bp(S);
     advanceDissectionLoad(S, minutes, pressure);
-    S.tamponade = Math.min(1, Math.max(0, (S.aorticDissectionLoad - 0.93) * 1.50));
+    S.tamponade = aorticTamponadeForLoad(S.aorticDissectionLoad);
     if (S.aorticDissectionLoad > 1.1) {
       S.contractility = Math.max(0.32, 0.92 - 0.67 * (S.aorticDissectionLoad - 1.1));
     }
@@ -366,7 +374,7 @@ const aorticDissectionB = {
     }
     S.tevarStableSince = E.aorticPerfusionStable(S) ? (S.tevarStableSince ?? S.t) : null;
     advanceDissectionLoad(S, minutes, E.bp(S));
-    S.aorticLegMalperfusion = Math.min(1, 0.62 + 0.55 * (S.aorticDissectionLoad - 0.72));
+    S.aorticLegMalperfusion = aorticLegMalperfusionForLoad(S.aorticDissectionLoad);
     S.lactProd = 0.015 + S.aorticLegMalperfusion * 0.045;
     if (S.aorticDissectionLoad > 1.20) {
       S.contractility = Math.max(0.34, 0.92 - 0.76 * (S.aorticDissectionLoad - 1.20));
@@ -412,6 +420,7 @@ const fallTrauma = {
 
 const API = {
   modules:[aorticDissection, aorticDissectionB, fallTrauma], actions, bilateralPressure, hasEvidence, aorticSurgeryStatus,
+  aorticTamponadeForLoad, aorticLegMalperfusionForLoad,
   aorticBypassIndicated, tevarStatus, tevarCirculation, tevarEvidence, TEVAR, TEVAR_DURATION, AORTIC_PERFUSION_GUIDE,
   AORTIC_SURGERY, SPINE_PROTECTION, TRAUMA_HEMOSTASIS, FALL_SITE, AORTIC_PRESSURE_LIMIT, AORTIC_HR_LIMIT,
   MEDICATION_HOLD, rescueCase, standardCareVariant,
