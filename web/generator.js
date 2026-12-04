@@ -13,7 +13,7 @@
 (function (root) {
 'use strict';
 const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
-const VERSION = 21;
+const VERSION = 22;
 const HEATSTROKE_COURSE_VERSION = 8;
 const CASE_FREQUENCY_VERSION = 8;
 const SPECIALIST_CASES_VERSION = 9;
@@ -29,6 +29,7 @@ const RECENT_ALCOHOL_EXPOSURE_VERSION = 19;
 const ORAL_POISON_EVIDENCE_VERSION = 19;
 const N7_COMBINATIONS_VERSION = 20;
 const N7_PRESENTATIONS_VERSION = 21;
+const N7_TIER_ONE_PRESENTATIONS_VERSION = 22;
 const N7_CRITICAL_PRESENTATIONS = root.N7_CRITICAL_PRESENTATIONS || (typeof module !== 'undefined' && module.exports ? require('./n7-critical-presentations.js') : null);
 const EMERGENCY_CASES = root.EMERGENCY_CASES || (typeof module !== 'undefined' && module.exports ? require('./emergency-cases.js') : null);
 const CARDIAC_EMERGENCIES = root.CARDIAC_EMERGENCIES || (typeof module !== 'undefined' && module.exports ? require('./cardiac-emergencies.js') : null);
@@ -1846,9 +1847,27 @@ function pediatricRespiratoryInfection(module, mainId) {
   return { ...module, ageRange: [6, 18], init, history };
 }
 
+function varyN7TierOnePresentation(init, cases, seed) {
+  const draw = mulberry32(seed ^ 0x6bc8239d);
+  if (draw() >= 0.10) return;
+  const extent = draw();
+  // 每例只改变一项原有负荷。流感伴病沿用感染模型，儿科低血糖和哮喘保留原抢救窗口。
+  if (cases.includes('influenza')) init.infection += 0.038 + 0.012 * extent;
+  else if (cases.includes('hypogly')) init.insulinLoad += 0.30 + 0.15 * extent;
+  // 阿片抑制通气时，额外的气道阻力会过早耗尽呼吸储备，改由同例的另一种病理体现差异。
+  else if (cases.includes('asthma') && !cases.includes('opioid')) init.airwayResistance += 0.025 + 0.015 * extent;
+  else if (cases.includes('apap')) init.gsh -= 0.015 + 0.01 * extent;
+  else if (cases.includes('bph')) init.renalFactor *= 0.96 - 0.02 * extent;
+  else if (cases.includes('co')) init.coHb += 0.01 + 0.005 * extent;
+  else if (cases.includes('pancreatitis')) init.vol -= 0.05 + 0.025 * extent;
+}
+
 // 新自然来诊的院前病情差异。独立抽样，同一患者只加重一个病理过程。
-function varyN7Presentation(init, cases, tier, pediatric, fusion, seed) {
-  if (tier === 1) return;
+function varyN7Presentation(init, cases, tier, pediatric, fusion, seed, genVersion) {
+  if (tier === 1) {
+    if (genVersion >= N7_TIER_ONE_PRESENTATIONS_VERSION) varyN7TierOnePresentation(init, cases, seed);
+    return;
+  }
   const draw = mulberry32(seed ^ 0x4c702eab);
   if (tier === 3) {
     N7_CRITICAL_PRESENTATIONS.applyCriticalPresentation(init, cases[0], draw());
@@ -2168,7 +2187,7 @@ function generateCase(difficulty, seed, only, genVersion) {
   const cases = primary.map(m => m.id);
   const tier = graded ? Math.max(...primary.map(caseTier)) : null;
   if (genVersion >= N7_PRESENTATIONS_VERSION && n7Combinations) {
-    varyN7Presentation(init, cases, tier, !!child, fusion, actualSeed);
+    varyN7Presentation(init, cases, tier, !!child, fusion, actualSeed, genVersion);
   }
   const chronicRenalCase = primary.find(m => m.id === 'highK');
   const chronicRenalCapacity = aki ? 0.68 : Math.min(

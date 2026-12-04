@@ -1,11 +1,13 @@
 const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
 require('../prototype/substances.js');
 const E = require('../prototype/engine.js');
 const G = require('../prototype/generator.js');
 const I = require('../prototype/intake.js');
 const SHARE = require('../prototype/share.js');
 const pediatricVersion = 17;
-const previousN7Version = 20;
+const n7CombinationsVersion = 20;
+const n7PresentationsVersion = 21;
 
 function discover(S, chart) {
   for (const source of chart.sources.filter(source => source.available)) {
@@ -199,6 +201,8 @@ for (const seed of [66, 76]) {
   const modules = new Map(G.MODULES.map(module => [module.id, module]));
   const candidates = new Map();
   const obstructiveCompanions = new Set();
+  let tierOneCount = 0;
+  let worsenedTierOneCount = 0;
   for (let difficulty = 1; difficulty <= 7; difficulty++) {
     const seen = new Set();
     for (let seed = 0; seed < 2300; seed++) {
@@ -208,21 +212,32 @@ for (const seed of [66, 76]) {
       const limit = difficulty <= 2 || spec.tier === 3 ? 1 : difficulty === 3 || spec.tier === 2 ? 2 : 3;
       assert.ok(spec.cases.length <= limit);
       if (difficulty === 7) {
-        const previous = G.generateVersion(difficulty, seed, previousN7Version);
+        const v20 = G.generateVersion(difficulty, seed, n7CombinationsVersion);
+        const v21 = G.generateVersion(difficulty, seed, n7PresentationsVersion);
+        const { init, ...clinical } = clinicalCase(spec);
+        const { init: initV21, ...clinicalV21 } = clinicalCase(v21);
         assert.equal(spec.cases.length === 1, spec.tier === 3, `N7 种子 ${seed}：${spec.cases.join(' + ')}`);
-        assert.deepEqual(spec.cases, previous.cases, `N7 种子 ${seed} 的抽病结果`);
-        assert.deepEqual(spec.patient, previous.patient);
-        assert.deepEqual(spec.traits, previous.traits);
-        assert.deepEqual(spec.comorbidities, previous.comorbidities);
-        assert.equal(spec.bloodType, previous.bloodType);
-        assert.deepEqual(spec.admission.background, previous.admission.background);
-        assert.deepEqual(spec.admission.medicationHistory, previous.admission.medicationHistory);
-        assert.equal(spec.init.hardScale, previous.init.hardScale);
-        if (spec.tier === 1) assert.deepEqual(clinicalCase(spec), clinicalCase(previous));
+        assert.deepEqual(clinical, clinicalV21, `N7 种子 ${seed} 的病例资料`);
+        assert.deepEqual(v21.cases, v20.cases, `N7 种子 ${seed} 的抽病结果`);
+        assert.deepEqual(v21.patient, v20.patient);
+        assert.deepEqual(v21.traits, v20.traits);
+        assert.deepEqual(v21.comorbidities, v20.comorbidities);
+        assert.equal(v21.bloodType, v20.bloodType);
+        assert.deepEqual(v21.admission.background, v20.admission.background);
+        assert.deepEqual(v21.admission.medicationHistory, v20.admission.medicationHistory);
+        assert.equal(init.hardScale, v20.init.hardScale);
+        assert.equal(initV21.hardScale, v20.init.hardScale);
+        if (spec.tier === 1) {
+          assert.deepEqual({ ...clinicalV21, init: initV21 }, clinicalCase(v20));
+          tierOneCount++;
+          if (!isDeepStrictEqual(init, initV21)) worsenedTierOneCount++;
+        } else {
+          assert.deepEqual(init, initV21, `N7 种子 ${seed} 的 ${spec.tier} 级病情`);
+        }
       } else if (seed < 100) {
-        const previous = G.generateVersion(difficulty, seed, previousN7Version);
-        assert.deepEqual(clinicalCase(spec), clinicalCase(previous));
-        assert.deepEqual(clinicalCase(previous), clinicalCase(G.generateVersion(difficulty, seed, 19)));
+        for (const version of [19, n7CombinationsVersion, n7PresentationsVersion]) {
+          assert.deepEqual(clinicalCase(spec), clinicalCase(G.generateVersion(difficulty, seed, version)));
+        }
       }
       for (const id of spec.cases) {
         assert.ok(difficulty >= G.minimumDifficulty(modules.get(id)));
@@ -235,6 +250,9 @@ for (const seed of [66, 76]) {
     }
     assert.deepEqual(seen, difficulty < 7 ? sharedIds : new Set(modules.keys()));
   }
+  const tierOneWorseningRate = worsenedTierOneCount / tierOneCount;
+  assert.ok(tierOneWorseningRate >= 0.06 && tierOneWorseningRate <= 0.14,
+    `N7 一级加重病例 ${worsenedTierOneCount}/${tierOneCount}，预期约 10%`);
   assert.throws(() => G.generate(6, 43, ['co', 'bph', 'sepsis']), /数量超过上限/);
   assert.throws(() => G.generate(7, 43, ['aorticDissection', 'asthma']), /单病种/);
   assert.throws(() => G.generate(7, 43, ['bacterialMeningitis', 'asthma']), /单病种/);
@@ -283,8 +301,8 @@ for (const seed of [66, 76]) {
     [268, ['bacterialMeningitis'], { infection: 1, meningealInflammation: 1, gcs: -1 }],
     [435, ['aorticDissectionB'], { aorticDissectionLoad: 1, aorticLegMalperfusion: 1 }],
   ]) {
-    const previous = G.generateVersion(7, seed, previousN7Version);
-    const current = G.generate(7, seed);
+    const previous = G.generateVersion(7, seed, n7CombinationsVersion);
+    const current = G.generateVersion(7, seed, n7PresentationsVersion);
     assert.deepEqual(current.cases, cases);
     for (const [field, direction] of Object.entries(changes)) {
       const delta = current.init[field] - (previous.init[field] ?? 0);
@@ -292,27 +310,83 @@ for (const seed of [66, 76]) {
     }
     if (!current.pediatricAdmission) {
       assert.deepEqual(clinicalCase(G.generate(7, seed, cases)),
-        clinicalCase(G.generateVersion(7, seed, previousN7Version, cases)));
+        clinicalCase(G.generateVersion(7, seed, n7PresentationsVersion, cases)));
+      assert.deepEqual(clinicalCase(G.generateVersion(7, seed, n7PresentationsVersion, cases)),
+        clinicalCase(G.generateVersion(7, seed, n7CombinationsVersion, cases)));
     }
   }
   for (const seed of [4, 33, 67, 83, 182, 296]) {
-    assert.deepEqual(clinicalCase(G.generate(7, seed)), clinicalCase(G.generateVersion(7, seed, previousN7Version)));
+    assert.deepEqual(clinicalCase(G.generateVersion(7, seed, n7PresentationsVersion)),
+      clinicalCase(G.generateVersion(7, seed, n7CombinationsVersion)));
   }
 }
 
 {
   const codeV20 = 'HX2-eyJ2IjoyLCJjIjoiZ2VuIiwicyI6MTE0OSwiZyI6MjAsImQiOjcsInAiOnsibiI6IumDremcniIsIngiOiLlpbMiLCJhIjo2NSwidyI6OTEsImgiOjE1N319-ithl';
   const previousBed = SHARE.rebuild(SHARE.parse(codeV20).data, E);
-  assert.equal(previousBed.cas.genVersion, previousN7Version);
+  assert.equal(previousBed.cas.genVersion, n7CombinationsVersion);
   assert.deepEqual(previousBed.cas.cases, ['communityPneumonia', 'dka']);
   assert.equal(previousBed.cas.init.pneumoniaGasExchangeLoad, undefined);
   assert.equal(E.snapshot(previousBed).pao2, 69);
   assert.equal(SHARE.make(previousBed), codeV20);
 
-  const currentBed = E.create(G.generate(7, previousBed.seed));
+  const currentBed = E.create(G.generateVersion(7, previousBed.seed, n7PresentationsVersion));
   assert.ok(currentBed.pao2 < previousBed.pao2 && currentBed.spo2 < previousBed.spo2);
   const parsed = SHARE.parse(SHARE.make(currentBed));
-  assert.equal(parsed.data.g, 21);
+  assert.equal(parsed.data.g, n7PresentationsVersion);
+  const rebuilt = SHARE.rebuild(parsed.data, E);
+  assert.deepEqual(rebuilt.cas.init, currentBed.cas.init);
+  assert.deepEqual(E.snapshot(rebuilt), E.snapshot(currentBed));
+}
+
+{
+  for (const [seed, cases, field, direction] of [
+    [105, ['hypogly', 'influenza'], 'infection', 1],
+    [2449, ['pancreatitis', 'co', 'asthma'], 'airwayResistance', 1],
+    [7413, ['opioid', 'hypogly', 'asthma'], 'insulinLoad', 1],
+    [85, ['pancreatitis', 'apap', 'co'], 'gsh', -1],
+    [5807, ['asthma', 'opioid', 'bph'], 'renalFactor', -1],
+    [16058, ['pancreatitis', 'opioid', 'co'], 'coHb', 1],
+    [3817, ['opioid', 'pancreatitis', 'asthma'], 'vol', -1],
+  ]) {
+    const previous = G.generateVersion(7, seed, n7PresentationsVersion);
+    const current = G.generate(7, seed);
+    assert.equal(current.tier, 1);
+    assert.deepEqual(current.cases, cases);
+    assert.equal(Math.sign(current.init[field] - previous.init[field]), direction, `N7 一级种子 ${seed}：${field}`);
+    assert.deepEqual(current.init, { ...previous.init, [field]: current.init[field], genVersion: current.genVersion });
+    assert.deepEqual(G.generate(7, seed).init, current.init);
+    if (!current.pediatricAdmission) {
+      assert.deepEqual(clinicalCase(G.generate(7, seed, cases)),
+        clinicalCase(G.generateVersion(7, seed, n7PresentationsVersion, cases)));
+    }
+  }
+
+  for (const seed of [5807, 7413]) {
+    const previous = E.create(G.generateVersion(7, seed, n7PresentationsVersion));
+    const current = E.create(G.generate(7, seed));
+    assert.equal(current.airwayResistance, previous.airwayResistance);
+    for (const bed of [previous, current]) {
+      for (let elapsed = 0; elapsed < 12 * 60 && !E.isArrest(bed); elapsed += 2) {
+        E.tick(bed, 2);
+        G.step(bed, 2, E);
+      }
+    }
+    assert.ok((current.arrestStartedAt ?? Infinity) >= (previous.arrestStartedAt ?? Infinity),
+      `N7 一级种子 ${seed} 的骤停不可提前`);
+  }
+
+  const codeV21 = 'HX2-eyJ2IjoyLCJjIjoiZ2VuIiwicyI6MTA1LCJnIjoyMSwiZCI6NywicCI6eyJuIjoi5qKB5rSLIiwieCI6IueUtyIsImEiOjE0LCJ3Ijo0MSwiaCI6MTU5fX0-64n6';
+  const previousBed = SHARE.rebuild(SHARE.parse(codeV21).data, E);
+  assert.equal(previousBed.cas.genVersion, n7PresentationsVersion);
+  assert.deepEqual(previousBed.cas.cases, ['hypogly', 'influenza']);
+  assert.equal(previousBed.cas.init.infection, 0.38);
+  assert.equal(SHARE.make(previousBed), codeV21);
+
+  const currentBed = E.create(G.generate(7, previousBed.seed));
+  assert.ok(currentBed.infection > previousBed.infection);
+  const parsed = SHARE.parse(SHARE.make(currentBed));
+  assert.equal(parsed.data.g, 22);
   const rebuilt = SHARE.rebuild(parsed.data, E);
   assert.deepEqual(rebuilt.cas.init, currentBed.cas.init);
   assert.deepEqual(E.snapshot(rebuilt), E.snapshot(currentBed));
@@ -343,7 +417,7 @@ for (const module of G.MODULES) {
     for (let difficulty = G.minimumDifficulty(module); difficulty <= 7; difficulty++) {
       const spec = G.generate(difficulty, seed, [module.id]);
       if (difficulty === 7) assert.deepEqual(clinicalCase(spec),
-        clinicalCase(G.generateVersion(difficulty, seed, previousN7Version, [module.id])));
+        clinicalCase(G.generateVersion(difficulty, seed, n7PresentationsVersion, [module.id])));
       const S = E.create(spec);
       const chart = I.view(S);
       assert.equal(chart.difficulty, difficulty);
