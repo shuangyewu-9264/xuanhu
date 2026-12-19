@@ -4494,6 +4494,7 @@ function openAbout() {
     '<div style="padding:12px 14px 6px;font-size:12.5px;line-height:1.9;color:var(--ink-2)">' +
       '<b style="color:var(--ink)">悬壶</b> · 一间病房，四位患者，时间不会等你。<br>' +
       '版本 v' + APP_VERSION + '（' + platformName + '）' +
+      '<div id="abEnv" style="color:var(--ink-3);font-size:11.5px"></div>' +
     '</div>' +
     '<div class="sec">我们怎么处理你的数据</div>' +
     '<div style="padding:0 14px 10px;font-size:12.5px;line-height:1.9">' +
@@ -4516,8 +4517,20 @@ function openAbout() {
     '<div style="padding:0 14px 16px;font-size:11.5px;color:var(--ink-3);line-height:1.8">' +
       '建议 16 岁以上玩家使用。' +
     '</div>';
+  /* 内核信息：APK 里也能看到系统 WebView 版本，方便排查旧设备 */
+  const envInfo = (function () {
+    const ua = navigator.userAgent || '';
+    const chrome = /Chrome\/(\d+)/.exec(ua);
+    const safari = /Version\/(\d+)[\d.]* Safari/.exec(ua);
+    const kernel = chrome ? ('Chromium ' + chrome[1]) : safari ? ('Safari ' + safari[1]) : '未知内核';
+    const size = (typeof screen !== 'undefined' ? screen.width + '×' + screen.height : '') +
+      (typeof window.devicePixelRatio === 'number' ? ' @' + window.devicePixelRatio + 'x' : '');
+    return { kernel, size, text: kernel + (size ? ' · ' + size : '') };
+  })();
+  const envEl = list.querySelector('#abEnv');
+  if (envEl) envEl.textContent = '内核：' + envInfo.text;
   list.querySelector('#abCopy').addEventListener('click', async () => {
-    const t = '悬壶 v' + APP_VERSION + ' · ' + platformName;
+    const t = '悬壶 v' + APP_VERSION + ' · ' + platformName + ' · ' + envInfo.text;
     try { await navigator.clipboard.writeText(t); toast('已复制'); } catch (e) { toast(t, true); }
   });
 }
@@ -4622,7 +4635,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.10';
+const APP_VERSION = '1.62.11';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5830,6 +5843,10 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.11', notes: [
+    '「关于与隐私」显示当前内核版本与屏幕信息，方便排查旧设备；复制版本信息会带上这些数据。',
+    '旧内核（低于 Chromium 85）的升级提示同时检测 ?. 与 ??=，并显示检测到的 Chrome 主版本。',
+  ] },
   { v: '1.62.10', notes: [
     '兼容旧设备内核：Chromium 85–107 的浏览器与系统 WebView 补齐缺失的 API 与 CSS，界面不再错位；低于 85 会看到明确的升级提示。',
     '禁止浏览器按系统设置自动放大网页文字，避免固定高度的界面被撑坏。',
