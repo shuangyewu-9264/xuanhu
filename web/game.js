@@ -4635,7 +4635,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.11';
+const APP_VERSION = '1.62.12';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5843,6 +5843,10 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.12', notes: [
+    '修正 Chromium 85 设备启动后停留在默认界面、返回大厅后床位不刷新并误报“床位已满”的问题：补齐 replaceChildren 等兼容补丁。',
+    '人体图谱高亮选择状态改用旧内核也能识别的样式写法。',
+  ] },
   { v: '1.62.11', notes: [
     '「关于与隐私」显示当前内核版本与屏幕信息，方便排查旧设备；复制版本信息会带上这些数据。',
     '旧内核（低于 Chromium 85）的升级提示同时检测 ?. 与 ??=，并显示检测到的 Chrome 主版本。',
