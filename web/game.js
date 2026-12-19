@@ -4635,7 +4635,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.12';
+const APP_VERSION = '1.62.13';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5843,6 +5843,9 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.13', notes: [
+    '安卓版修复顶部黑边：窗口改为游戏自身的浅色背景并显示系统状态栏，不再受系统深色模式影响，刘海/挖孔机型顶部不再出现深色条带。',
+  ] },
   { v: '1.62.12', notes: [
     '修正 Chromium 85 设备启动后停留在默认界面、返回大厅后床位不刷新并误报“床位已满”的问题：补齐 replaceChildren 等兼容补丁。',
     '人体图谱高亮选择状态改用旧内核也能识别的样式写法。',
