@@ -55,6 +55,7 @@ def build_download_page(ver, apk, github_pages=False):
     <ul>
       <li>本作是教学模拟，<b>不构成医疗建议</b></li>
       <li>存档在浏览器本地，换设备或清缓存会丢</li>
+      <li>浏览器要求：Chromium 85 以上（建议 108 以上）；安卓版依赖系统 WebView，同样需要 85 以上</li>
     </ul>
   </div>
 </div>
