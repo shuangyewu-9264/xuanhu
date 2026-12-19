@@ -4,4 +4,5 @@
     <color name="colorPrimaryDark">#05070b</color>
     <color name="colorAccent">#45f0b0</color>
     <color name="splashBackground">#05070B</color>
+    <color name="windowBackground">#f3efe9</color>
 </resources>
