@@ -100,6 +100,20 @@
     root.structuredClone = function structuredClone(value) { return clone(value, new Map()); };
   }
 
+  /* Element.replaceChildren（Chrome 86） */
+  if (typeof Element !== 'undefined' && !('replaceChildren' in Element.prototype)) {
+    var replaceChildren = function () {
+      while (this.firstChild) this.removeChild(this.firstChild);
+      for (var i = 0; i < arguments.length; i++) {
+        var node = arguments[i];
+        this.appendChild(typeof node === 'string' ? document.createTextNode(node) : node);
+      }
+    };
+    Element.prototype.replaceChildren = replaceChildren;
+    if (typeof Document !== 'undefined' && !('replaceChildren' in Document.prototype)) Document.prototype.replaceChildren = replaceChildren;
+    if (typeof DocumentFragment !== 'undefined' && !('replaceChildren' in DocumentFragment.prototype)) DocumentFragment.prototype.replaceChildren = replaceChildren;
+  }
+
   /* AbortSignal.timeout（Chrome 103） */
   if (typeof root.AbortSignal !== 'undefined' && typeof root.AbortSignal.timeout !== 'function') {
     root.AbortSignal.timeout = function timeout(milliseconds) {
