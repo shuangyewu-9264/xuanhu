@@ -4,6 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>悬壶 · 一间病房四位患者</title>
+<script>
+(function () {
+  /* Chromium < 85 连 ?. ??= 都解析不了，脚本会整段失效；先给一个明确提示。 */
+  var modern = true;
+  try { new Function('var a = {b: 1}; return a?.b;')(); } catch (e) { modern = false; }
+  if (modern) return;
+  function show() {
+    var box = document.createElement('div');
+    box.setAttribute('style', 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:9999;' +
+      'background:#f4f2f1;display:flex;align-items:center;justify-content:center;padding:24px;' +
+      'font:15px/1.7 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#222');
+    box.innerHTML = '<div style="background:#fff;border:1px solid #e3ddd8;border-radius:16px;padding:24px;max-width:420px">' +
+      '<b style="font-size:18px">浏览器内核版本过旧</b>' +
+      '<p style="color:#555;font-size:14px">当前设备连基础语法都不支持，游戏无法运行。</p>' +
+      '<p style="font-size:14px">请升级浏览器（Chrome / 华为浏览器 / Edge），或升级系统的 <b>Android System WebView</b>（设置 → 应用管理 → 显示系统进程 → WebView）。</p>' +
+      '<p style="color:#999;font-size:12px">需要 Chromium 85 以上，建议 108 以上。</p></div>';
+    document.body.appendChild(box);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show);
+  else show();
+})();
+</script>
 <style>
 :root {
   color-scheme: light;
@@ -87,7 +109,7 @@ button { color: inherit; }
 
 .screen {
   position: fixed;
-  inset: 0 0 calc(var(--safe-b) + var(--dock-h));
+  top: 0; right: 0; bottom: calc(var(--safe-b) + var(--dock-h)); left: 0;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
 }
@@ -271,7 +293,7 @@ button { color: inherit; }
   background: linear-gradient(160deg, var(--card), var(--anatomy-bg));
 }
 .anatomy-view { position: relative; min-height: 0; }
-.anat { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.anat { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; display: block; }
 .atlas-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; }
 .atlas-heading small { color: var(--ink-2); font-size: 11px; }
 .organ-picker { width: 100%; min-height: 44px; margin-bottom: 6px; padding: 6px 10px; border: 1px solid var(--line);
@@ -311,14 +333,14 @@ button { color: inherit; }
   width: min(30vw, 300px);
 }
 #mentorSlot #mentorWrap { position: static !important; width: auto; max-width: none !important; }
-#mentorSlot:not(:has(#mentorCard:not([style*="display: none"], [style*="display:none"]))) { display: none; }
+/* 上级医师卡片的显隐由 JS 同步 mentorSlot（不用 :has，兼容 Chromium 85） */
 #mentorSlot:not(:empty) #mentorCard { padding: 9px 11px !important; box-shadow: none !important; }
 #mentorCard { max-height: 110px; overflow: auto; }
 #bedBar { bottom: calc(var(--safe-b) + var(--dock-h) + 6px) !important; color: var(--ink) !important; background: var(--card) !important; }
 
 .dock {
   position: fixed;
-  inset: auto 0 0;
+  top: auto; right: 0; bottom: 0; left: 0;
   z-index: 20;
   display: flex;
   justify-content: center;
@@ -350,7 +372,7 @@ button { color: inherit; }
 
 .mask {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 30;
   background: rgb(35 20 29 / 49%);
   opacity: 0;
@@ -360,10 +382,11 @@ button { color: inherit; }
 .mask.on { opacity: 1; visibility: visible; }
 .sheet {
   position: fixed;
-  inset: auto 0 0;
+  top: auto; right: 0; bottom: 0; left: 0;
   z-index: 31;
   display: flex;
   flex-direction: column;
+  max-height: min(88vh, calc(100vh - var(--safe-t) - 4px));
   max-height: min(88dvh, calc(100dvh - var(--safe-t) - 4px));
   padding: 0 max(0px, var(--safe-r)) var(--safe-b) max(0px, var(--safe-l));
   border: 1px solid var(--line);
@@ -433,7 +456,7 @@ button.drow:disabled { opacity: .7; cursor: default; }
 
 .detail {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 60;
   display: none;
   align-items: center;
@@ -606,13 +629,15 @@ button.drow:disabled { opacity: .7; cursor: default; }
   border-collapse: collapse;
   font-size: 13px;
 }
-#detail.case-review .case-review-score :is(th, td) {
+#detail.case-review .case-review-score th,
+#detail.case-review .case-review-score td {
   padding: 5px 4px;
   border-bottom: 1px solid var(--line);
   text-align: start;
   vertical-align: top;
 }
-#detail.case-review .case-review-score :is(thead, tfoot) { background: var(--subtle); }
+#detail.case-review .case-review-score thead,
+#detail.case-review .case-review-score tfoot { background: var(--subtle); }
 #detail.case-review .case-review-score tbody th { font-weight: 500; }
 #detail.case-review .case-review-log-panel { grid-column: 1 / -1; }
 #detail.case-review .case-review-log {
@@ -703,7 +728,8 @@ button.drow:disabled { opacity: .7; cursor: default; }
 }
 
 @media (min-width: 700px) {
-  .sheet { left: 50%; right: auto; width: min(690px, 94vw); translate: -50% 0; }
+  .sheet { left: 50%; right: auto; width: min(690px, 94vw); transform: translate(-50%, 102%); }
+  .sheet.on { transform: translate(-50%, 0); }
 }
 
 @media (max-width: 835px) {
@@ -815,7 +841,7 @@ button.drow:disabled { opacity: .7; cursor: default; }
 <style id="lobbyStyle">
 #lobby {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 200;
   display: flex;
   flex-direction: column;
@@ -1083,6 +1109,7 @@ button.drow:disabled { opacity: .7; cursor: default; }
 
 <div class="toast" id="toast" role="status"></div>
 
+<script src="polyfills.js"></script>
 <script src="organs.js"></script>
 <script src="substances.js"></script>
 <script src="traits.js"></script>
@@ -1094,7 +1121,6 @@ button.drow:disabled { opacity: .7; cursor: default; }
 <script src="clinical-cultures.js"></script>
 <script src="infection-cases.js"></script>
 <script src="endocrine-emergencies.js"></script>
-<script src="n7-critical-presentations.js"></script>
 <script src="generator.js"></script>
 <script src="intake.js"></script>
 <script src="ecg.js"></script>
