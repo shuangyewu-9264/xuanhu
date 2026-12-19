@@ -65,10 +65,14 @@
       .wa-plate .wa-bowel-edge { stroke-width: 19; }
       .wa-plate .org { cursor: pointer; outline: none; }
       .wa-plate .org:hover .wa-tissue { stroke-width: 2.35; }
-      .wa-plate .org:is(.sel, :focus-visible) :is(.wa-tissue, .wa-bowel-edge) { stroke: var(--accent, #8c3148); }
-      .wa-plate .org:is(.sel, :focus-visible) .wa-tissue { stroke-width: 2.8; }
-      .wa-plate .org:is(.sel, :focus-visible) .wa-bowel-edge { stroke-width: 22; }
-      .wa-plate .org:focus-visible :is(.wa-tissue, .wa-bowel-edge) {
+      .wa-plate .org.sel .wa-tissue,
+      .wa-plate .org.sel .wa-bowel-edge { stroke: var(--accent, #8c3148); }
+      .wa-plate .org.sel .wa-tissue { stroke-width: 2.8; }
+      .wa-plate .org.sel .wa-bowel-edge { stroke-width: 22; }
+      .wa-plate .org:focus-visible .wa-tissue,
+      .wa-plate .org:focus-visible .wa-bowel-edge {
+        stroke: var(--accent, #8c3148);
+        stroke-width: 2.8;
         filter: drop-shadow(0 0 2px var(--accent, #8c3148));
       }
       .wa-callouts {
