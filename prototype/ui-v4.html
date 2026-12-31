@@ -360,7 +360,7 @@ button { color: inherit; }
   align-items: center;
   justify-content: center;
   gap: 7px;
-  width: min(16%, 138px);
+  width: min(15%, 138px);
   min-width: 0;
   min-height: 44px;
   padding: 5px 8px;
@@ -863,7 +863,9 @@ button.drow:disabled { opacity: .7; cursor: default; }
   width: min(100%, 1050px);
   margin-inline: auto;
 }
-.lobby-head { grid-area: heading; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.lobby-head { grid-area: heading; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.lobby-glossary { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 16px; border: 1px solid var(--accent); border-radius: 12px; background: var(--accent); color: var(--accent-on); font: inherit; font-size: 15px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.lobby-glossary .lg-count { font-size: 11px; font-weight: 500; opacity: .85; }
 #lobby h1 { margin: 0; color: var(--accent); font-size: clamp(33px, 4.5vw, 58px); line-height: 1.1; letter-spacing: .08em; }
 #lobby .sub { margin: 7px 0 0; color: var(--ink-2); font-size: 14px; }
 .lobby-beds { grid-area: beds; min-width: 0; }
@@ -1042,6 +1044,10 @@ button.drow:disabled { opacity: .7; cursor: default; }
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 15-3 3H5v-2l3-3m0 0 7-7 3 3-7 7zm-3 5-2 2M14 5l5 5m-2-7 4 4"/></svg>
     <span>给药</span>
   </button>
+  <button class="icobtn" id="btnGlossaryDock" type="button" aria-haspopup="dialog">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM9 3v18M12 8h4M12 12h4"/></svg>
+    <span>术语表</span>
+  </button>
   <button class="icobtn" id="btnMenu" type="button" aria-haspopup="dialog">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
     <span>菜单</span>
@@ -1051,8 +1057,11 @@ button.drow:disabled { opacity: .7; cursor: default; }
 <section id="lobby" role="dialog" aria-modal="true" aria-labelledby="lobbyTitle" style="display:none">
   <div class="box">
     <header class="lobby-head">
-      <h1 id="lobbyTitle">悬壶</h1>
-      <p class="sub">临床病房模拟</p>
+      <div class="lobby-brand">
+        <h1 id="lobbyTitle">悬壶</h1>
+        <p class="sub">临床病房模拟</p>
+      </div>
+      <button type="button" class="lobby-glossary" data-act="glossary" aria-haspopup="dialog">术语表<span class="lg-count" id="lobbyGlossaryCount"></span></button>
     </header>
     <section class="lobby-beds" aria-labelledby="bedsTitle">
       <h2 class="cap" id="bedsTitle">病房床位</h2>
