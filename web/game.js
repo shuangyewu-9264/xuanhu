@@ -4635,7 +4635,7 @@ function openFeedback() {
 }
 
 /* ---------------- 版本 / 更新检查 ---------------- */
-const APP_VERSION = '1.62.13';
+const APP_VERSION = '1.62.14';
 /* 官方入口：GitHub Pages 放网页版（每次 push 自动部署），
    Releases 放安装包（CI 构建，固定地址永远最新）。 */
 const OFFICIAL_SITE = 'https://shuangyewu-9264.github.io/xuanhu';
@@ -5350,6 +5350,7 @@ function bind() {
   $('#btnBody').addEventListener('click', () => openChecks(S));
   $('#btnBlood').addEventListener('click', openReports);
   $('#btnMenu').addEventListener('click', () => openBedsideMenu());
+  $('#btnGlossaryDock').addEventListener('click', () => openGlossary());
   $('#bedsideInfusionDetails').addEventListener('click', () => openInfusions(S));
   $('#mask').addEventListener('click', dismissSheet);
   $('#detailX').addEventListener('click', closeDetail);
@@ -5843,6 +5844,9 @@ function renderAll() {
 
 /* 更新公告：每次发版在这里加一条（新的放最前面） */
 const RELEASES = [
+  { v: '1.62.14', notes: [
+    '把术语表搬到更好找的位置：大厅标题右侧新增「术语表」按钮，病房底部操作栏新增「术语表」入口；菜单里的原入口保留。',
+  ] },
   { v: '1.62.13', notes: [
     '安卓版修复顶部黑边：窗口改为游戏自身的浅色背景并显示系统状态栏，不再受系统深色模式影响，刘海/挖孔机型顶部不再出现深色条带。',
   ] },
@@ -6183,6 +6187,7 @@ function bindLobby() {
     tutorial: () => TUTORIAL.open(0),
     reset: confirmSaveReset,
     releases: openReleases,
+    glossary: () => openGlossary(),
   };
   lobby.addEventListener('click', event => {
     const button = event.target.closest('button');
@@ -6240,6 +6245,8 @@ function showLobby() {
   ruleButton.textContent = rules.length ? '现实模式 · ' + rules.length + ' 项' : '现实模式';
   const guidance = MENTOR.LEVELS[level] || MENTOR.LEVELS.intern;
   lobby.querySelector('.foot').textContent = `指导级别 · ${guidance.name}　 病例难度 · ${caseDiff}`;
+  const glCount = lobby.querySelector('#lobbyGlossaryCount');
+  if (glCount) glCount.textContent = (window.GLOSSARY ? window.GLOSSARY.TERMS.length : 0) + ' 条';
   lobby.style.display = 'flex';
   window.SOUND?.setLobbyMode?.(true);
 }
